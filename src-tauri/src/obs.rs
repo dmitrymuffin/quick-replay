@@ -169,7 +169,7 @@ impl Obs {
         let (port, pass) = ws_settings();
         let addr = format!("127.0.0.1:{port}");
         let stream = TcpStream::connect_timeout(&addr.parse()?, Duration::from_millis(1500))?;
-        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(8)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
         let (ws, _) = tungstenite::client(format!("ws://{addr}"), stream)
             .map_err(|e| anyhow!("handshake: {e}"))?;
@@ -296,21 +296,79 @@ fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn encoder_json(c: &Config) -> String {
-    serde_json::to_string_pretty(&json!({
-        "rate_control": "VBR",
-        "bitrate": c.bitrate_kbps,
-        "max_bitrate": c.bitrate_kbps * 2,
-        "keyint_sec": 1,
-        "preset": "p5",
-        "profile": "high",
-        "bf": 2
-    }))
-    .unwrap()
+/// Идентификатор кодировщика в OBS и его настройки для вида "nvenc", "amf", "qsv" или "x264".
+/// Везде H.264 с ключевым кадром раз в секунду: это нужно для точной вырезки клипов.
+fn encoder_spec(kind: &str, c: &Config) -> (&'static str, String) {
+    let (b, max) = (c.bitrate_kbps, c.bitrate_kbps * 2);
+    let (id, settings) = match kind {
+        "nvenc" => (
+            "obs_nvenc_h264_tex",
+            json!({ "rate_control": "VBR", "bitrate": b, "max_bitrate": max, "keyint_sec": 1,
+                    "preset": "p5", "profile": "high", "bf": 2 }),
+        ),
+        "amf" => (
+            "h264_texture_amf",
+            json!({ "rate_control": "VBR", "bitrate": b, "keyint_sec": 1,
+                    "preset": "balanced", "profile": "high", "bf": 2 }),
+        ),
+        "qsv" => (
+            "obs_qsv11_v2",
+            json!({ "rate_control": "VBR", "bitrate": b, "max_bitrate": max, "keyint_sec": 1,
+                    "target_usage": "TU4", "profile": "high" }),
+        ),
+        _ => (
+            "obs_x264",
+            json!({ "rate_control": "VBR", "bitrate": b, "buffer_size": max, "keyint_sec": 1,
+                    "preset": "veryfast", "profile": "high" }),
+        ),
+    };
+    (id, serde_json::to_string_pretty(&settings).unwrap())
+}
+
+/// Прописывает кодировщик прямо в файл нашего профиля. Нужно, пока OBS не запущен:
+/// если в профиле остался кодировщик, которого на этой машине нет, OBS при загрузке
+/// показывает модальный диалог и перестаёт отвечать на команды.
+pub fn patch_profile_encoder(kind: &str, c: &Config) {
+    let dir = obs_dir().join("basic").join("profiles").join(PROFILE_DIR);
+    let ini = dir.join("basic.ini");
+    let Ok(text) = std::fs::read_to_string(&ini) else { return };
+    let (id, settings) = encoder_spec(kind, c);
+    let mut in_adv = false;
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let t = line.trim();
+            if t.starts_with('[') {
+                in_adv = t == "[AdvOut]";
+            }
+            if in_adv && t.starts_with("RecEncoder=") && t != format!("RecEncoder={id}") {
+                changed = true;
+                return format!("RecEncoder={id}");
+            }
+            line.to_string()
+        })
+        .collect();
+    if changed {
+        let _ = std::fs::write(&ini, lines.join("\n") + "\n");
+        let _ = std::fs::write(dir.join("recordEncoder.json"), settings);
+    }
+}
+
+/// Размер кадра записи. Аппаратные кодировщики H.264 не принимают кадр больше 4096 точек
+/// по стороне, поэтому сверхширокие экраны записываются уменьшенными.
+fn output_size(w: i32, h: i32) -> (i32, i32) {
+    let big = w.max(h);
+    if big <= 4096 {
+        return (w, h);
+    }
+    let k = 4096.0 / big as f64;
+    let even = |v: i32| (((v as f64 * k) as i32) / 2 * 2).max(2);
+    (even(w), even(h))
 }
 
 /// Создаёт и настраивает отдельный профиль и коллекцию сцен. Чужие профили не меняет.
-pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
+pub fn setup(obs: &mut Obs, c: &Config, encoder: &str) -> Result<()> {
     std::fs::create_dir_all(&c.cache_dir)?;
     std::fs::create_dir_all(&c.clips_dir)?;
     if obs.recording()? {
@@ -335,7 +393,10 @@ pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
         std::thread::sleep(Duration::from_millis(1500));
     }
 
+    let (enc_id, enc) = encoder_spec(encoder, c);
     let (w, h) = crate::win::primary_size();
+    let (ow, oh) = output_size(w, h);
+    let (ow, oh) = (ow.to_string(), oh.to_string());
     let (w, h, fps, seg) = (w.to_string(), h.to_string(), c.fps.to_string(), c.segment_minutes.to_string());
     let params: Vec<(&str, &str, &str)> = vec![
         ("Output", "Mode", "Advanced"),
@@ -343,7 +404,7 @@ pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
         ("AdvOut", "RecType", "Standard"),
         ("AdvOut", "RecFilePath", &c.cache_dir),
         ("AdvOut", "RecFormat2", "hybrid_mp4"),
-        ("AdvOut", "RecEncoder", "obs_nvenc_h264_tex"),
+        ("AdvOut", "RecEncoder", enc_id),
         ("AdvOut", "RecTracks", "1"),
         ("AdvOut", "RecSplitFile", "true"),
         ("AdvOut", "RecSplitFileType", "Time"),
@@ -351,8 +412,8 @@ pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
         ("AdvOut", "RecSplitFileResetTimestamps", "true"),
         ("Video", "BaseCX", &w),
         ("Video", "BaseCY", &h),
-        ("Video", "OutputCX", &w),
-        ("Video", "OutputCY", &h),
+        ("Video", "OutputCX", &ow),
+        ("Video", "OutputCY", &oh),
         ("Video", "FPSType", "1"),
         ("Video", "FPSInt", &fps),
     ];
@@ -383,7 +444,6 @@ pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
     }
 
     let enc_path = obs_dir().join("basic").join("profiles").join(PROFILE_DIR).join("recordEncoder.json");
-    let enc = encoder_json(c);
     if std::fs::read_to_string(&enc_path).ok().as_deref() != Some(enc.as_str()) {
         if let Some(d) = enc_path.parent() {
             std::fs::create_dir_all(d)?;

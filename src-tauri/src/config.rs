@@ -45,6 +45,10 @@ pub struct Config {
     pub obs_idle_close_min: f64,
     /// Папка установки OBS. Пусто — искать автоматически.
     pub obs_dir: String,
+    /// Кодировщик: "auto", "nvenc", "amf", "qsv" или "x264".
+    pub encoder: String,
+    /// Запускать программу вместе с Windows (в трее).
+    pub autostart: bool,
     /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
     pub rewind_s: f64,
     /// Держать окно в памяти, пока идёт запись, чтобы повтор открывался мгновенно.
@@ -85,6 +89,8 @@ impl Default for Config {
             mute_mic: true,
             obs_idle_close_min: 5.0,
             obs_dir: String::new(),
+            encoder: "auto".into(),
+            autostart: true,
             rewind_s: 5.0,
             warm_window: true,
             hotkey_replay: "Ctrl+Shift+R".into(),

@@ -138,6 +138,7 @@ fn set_config(handle: AppHandle, app: State<AppState>, cfg: Config) -> Result<Co
     *app.cfg.lock().unwrap() = cfg.clone();
     app.send(Cmd::Reload);
     apply_hotkeys(&handle);
+    apply_autostart(cfg.autostart);
     Ok(cfg)
 }
 
@@ -302,6 +303,25 @@ fn window_keeper(app: AppHandle) {
 }
 
 // ---------- горячие клавиши ----------
+
+/// Включает или выключает запуск вместе с Windows (запись в разделе Run текущего пользователя).
+/// Сборка из папки разработки в автозапуск не прописывается.
+fn apply_autostart(on: bool) {
+    use std::os::windows::process::CommandExt;
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.to_string_lossy().into_owned();
+    if exe.to_lowercase().contains(r"\target\") {
+        return;
+    }
+    let mut cmd = std::process::Command::new("reg");
+    if on {
+        cmd.args(["add", KEY, "/v", "QuickReplay", "/t", "REG_SZ", "/f", "/d"]).arg(format!("\"{exe}\" --tray"));
+    } else {
+        cmd.args(["delete", KEY, "/v", "QuickReplay", "/f"]);
+    }
+    let _ = cmd.creation_flags(0x0800_0000).output();
+}
 
 fn apply_hotkeys(app: &AppHandle) {
     let st = app.state::<AppState>();
@@ -492,6 +512,7 @@ fn main() {
                     .build(),
             )?;
             apply_hotkeys(app.handle());
+            apply_autostart(app.state::<AppState>().cfg.lock().unwrap().autostart);
 
             let handle = app.handle().clone();
             std::thread::spawn(move || window_keeper(handle));

@@ -527,6 +527,9 @@ async function poll() {
     $('dot').className = status.recording ? 'rec' : '';
     $('state').textContent = status.recording ? 'Идёт запись: ' + (status.preset || '') : 'Ожидание';
     $('fg').textContent = (status.obs ? '' : 'OBS выгружен, запустится вместе с игрой · ') + (status.fg_exe ? 'активно: ' + status.fg_exe : '');
+    if (!status.error && status.encoder === 'x264') {
+      status.error = 'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать';
+    }
     $('err').textContent = status.error || '';
     $('err').title = status.error || '';
     $('btnRec').textContent = status.recording ? 'Остановить запись' : 'Записать вручную';
@@ -540,8 +543,8 @@ async function poll() {
 
 // ---------- настройки ----------
 const SCALARS = ['cache_dir', 'clips_dir', 'max_cache_gb', 'max_cache_hours', 'start_delay_s', 'stop_delay_s', 'bitrate_kbps', 'fps',
-  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir'];
-const CHECKS = ['mute_mic', 'warm_window', 'replay_no_focus', 'replay_other_monitor'];
+  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir', 'encoder'];
+const CHECKS = ['mute_mic', 'warm_window', 'replay_no_focus', 'replay_other_monitor', 'autostart'];
 
 function presetRow(p) {
   const row = document.createElement('div');

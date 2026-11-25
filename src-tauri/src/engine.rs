@@ -46,6 +46,8 @@ pub struct Status {
     pub obs_installed: bool,
     /// Доступны ли ffmpeg и ffprobe (заполняется при выдаче статуса окну).
     pub ffmpeg: bool,
+    /// Кодировщик, который будет использован для записи.
+    pub encoder: String,
     pub error: Option<String>,
 }
 
@@ -79,6 +81,13 @@ struct Engine {
     last_game_ms: Option<i64>,
     /// Папка установки OBS, None — не найден.
     obs_dir: Option<std::path::PathBuf>,
+    /// Кодировщик, под который настроен OBS: "nvenc", "amf", "qsv" или "x264".
+    encoder: &'static str,
+    /// OBS запущен этой программой (в трее), а не пользователем.
+    we_launched: bool,
+    /// Копия настроек на текущий проход цикла: нужна при запуске OBS.
+    cfg_snapshot: Config,
+    encoder_pref: String,
     last_scan: Option<Instant>,
     obs: Option<Obs>,
     setup_ok: bool,
@@ -116,6 +125,7 @@ impl Engine {
         if self.obs.as_ref().map(|o| o.broken).unwrap_or(false) {
             self.obs = None;
             self.setup_ok = false;
+            self.we_launched = false;
         }
         if self.obs.is_some() {
             return Ok(());
@@ -152,15 +162,32 @@ impl Engine {
                     // можно править, не боясь, что он их перезапишет.
                     obs::clear_sentinel();
                     let _ = obs::enable_websocket();
+                    obs::patch_profile_encoder(crate::tools::choose_encoder(&self.encoder_pref), &self.cfg_snapshot);
                     let bin = dir.join("bin").join("64bit");
                     let _ = Command::new(bin.join("obs64.exe"))
                         .current_dir(&bin)
                         .args(["--minimize-to-tray"])
                         .spawn();
+                    self.we_launched = true;
                 }
                 Err(anyhow!("нет связи с OBS: {e}"))
             }
         }
+    }
+
+    /// Принудительно завершает OBS, запущенный этой программой, и убирает метки сбоя.
+    fn kill_our_obs(&mut self) {
+        self.obs = None;
+        self.setup_ok = false;
+        self.setup_fail = None;
+        self.we_launched = false;
+        self.last_launch = None;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "obs64.exe"])
+            .creation_flags(NO_WINDOW)
+            .output();
+        std::thread::sleep(Duration::from_millis(1500));
+        obs::clear_sentinel();
     }
 
     fn ensure_setup(&mut self, c: &Config, launch: bool) -> Result<()> {
@@ -173,10 +200,20 @@ impl Engine {
                     return Err(anyhow!("{msg}"));
                 }
             }
-            match obs::setup(self.obs.as_mut().unwrap(), c) {
+            self.encoder = crate::tools::choose_encoder(&c.encoder);
+            match obs::setup(self.obs.as_mut().unwrap(), c, self.encoder) {
                 Ok(()) => {
                     self.setup_ok = true;
                     self.setup_fail = None;
+                }
+                Err(e) if self.we_launched && self.obs.as_ref().map(|o| o.broken).unwrap_or(false) => {
+                    // OBS перестал отвечать посреди настройки: обычно это модальный диалог
+                    // о кодировщике, которого нет. Исключаем кодировщик и перезапускаем OBS.
+                    let failed = self.encoder;
+                    crate::tools::mark_encoder_failed(failed);
+                    self.kill_our_obs();
+                    obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+                    return Err(anyhow!("кодировщик {failed} не запустился ({e}), пробую следующий"));
                 }
                 Err(e) => {
                     self.setup_fail = Some((now, e.to_string()));
@@ -196,6 +233,22 @@ impl Engine {
         if let Err(e) = o.call("StartRecord", json!({})) {
             let _ = obs::idle(o);
             return Err(e);
+        }
+        // OBS подтверждает команду сразу, а кодировщик может не запуститься чуть позже.
+        // Тогда этот кодировщик исключается, и следующая попытка возьмёт другой.
+        std::thread::sleep(Duration::from_millis(900));
+        if !o.recording().unwrap_or(true) {
+            let failed = self.encoder;
+            crate::tools::mark_encoder_failed(failed);
+            self.setup_ok = false;
+            if self.we_launched {
+                // OBS, запущенный нами в трее, показывает о сбое невидимый диалог: перезапускаем его.
+                self.kill_our_obs();
+                obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+            } else {
+                let _ = obs::idle(o);
+            }
+            return Err(anyhow!("кодировщик {failed} не запустился, пробую следующий"));
         }
         self.recording = true;
         self.preset = Some(name.to_string());
@@ -274,6 +327,11 @@ impl Engine {
             self.last_scan = Some(now);
             self.obs_dir = obs::install_dir(&c.obs_dir);
         }
+        crate::tools::set_obs_dir(self.obs_dir.clone());
+        if self.encoder_pref != c.encoder || self.cfg_snapshot.bitrate_kbps != c.bitrate_kbps {
+            self.encoder_pref = c.encoder.clone();
+            self.cfg_snapshot = c.clone();
+        }
         if self.recording {
             if let Err(e) = self.ensure_obs(false) {
                 self.error = Some(e.to_string());
@@ -345,9 +403,9 @@ impl Engine {
 
         self.track_activity(matched.is_some());
 
-        // Отложенная ручная запись: ждём до 20 секунд, пока OBS запустится.
+        // Отложенная ручная запись: ждём до минуты, пока OBS запустится и настроится.
         if let Some(t) = self.manual_pending {
-            if self.recording || now - t > Duration::from_secs(20) {
+            if self.recording || now - t > Duration::from_secs(60) {
                 self.manual_pending = None;
             } else {
                 self.manual(c, true);
@@ -431,6 +489,10 @@ pub fn run(
         activity,
         last_game_ms: None,
         obs_dir: None,
+        encoder: "",
+        we_launched: false,
+        cfg_snapshot: Config::default(),
+        encoder_pref: "auto".into(),
         last_scan: None,
         obs: None,
         setup_ok: false,
@@ -495,6 +557,7 @@ pub fn run(
             s.fg_exe = win::foreground().map(|f| f.exe).unwrap_or_default();
             s.obs = e.obs.is_some();
             s.obs_installed = e.obs_dir.is_some();
+            s.encoder = crate::tools::choose_encoder(&c.encoder).to_string();
             s.error = e.error.clone();
         }
         std::thread::sleep(Duration::from_millis(250));

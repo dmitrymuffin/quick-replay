@@ -68,6 +68,16 @@
         <label>Кадров в секунду<input name="fps" type="number" min="15" step="1"></label>
         <label>Выгружать OBS после простоя, мин (0 — никогда)<input name="obs_idle_close_min" type="number" min="0" step="1"></label>
         <label class="check"><input name="mute_mic" type="checkbox"> Не записывать микрофон</label>
+        <label>Кодировщик видео
+          <select name="encoder">
+            <option value="auto">Авто (лучший из доступных)</option>
+            <option value="nvenc">NVIDIA (NVENC)</option>
+            <option value="amf">AMD (AMF)</option>
+            <option value="qsv">Intel (Quick Sync)</option>
+            <option value="x264">Процессор (x264)</option>
+          </select>
+        </label>
+        <label class="check"><input name="autostart" type="checkbox"> Запускать вместе с Windows</label>
         <label class="wide">Папка OBS Studio (пусто — найти автоматически)<input name="obs_dir" type="text" placeholder="C:\Program Files\obs-studio"></label>
         <label>Откат повтора от последнего момента игры, с<input name="rewind_s" type="number" min="0" step="1"></label>
         <label class="check"><input name="warm_window" type="checkbox"> Держать окно в памяти во время записи</label>
