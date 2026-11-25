@@ -49,6 +49,8 @@ pub struct Config {
     pub encoder: String,
     /// Запускать программу вместе с Windows (в трее).
     pub autostart: bool,
+    /// Кодировщик, которым уже удалось записать на этой машине. Заполняет сама программа.
+    pub verified_encoder: String,
     /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
     pub rewind_s: f64,
     /// Держать окно в памяти, пока идёт запись, чтобы повтор открывался мгновенно.
@@ -91,6 +93,7 @@ impl Default for Config {
             obs_dir: String::new(),
             encoder: "auto".into(),
             autostart: true,
+            verified_encoder: String::new(),
             rewind_s: 5.0,
             warm_window: true,
             hotkey_replay: "Ctrl+Shift+R".into(),

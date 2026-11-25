@@ -219,7 +219,7 @@ impl Obs {
 
     /// Выполняет запрос. Код 207 (OBS не готов, например переключает профиль) повторяется.
     pub fn call(&mut self, ty: &str, data: Value) -> Result<Value> {
-        for _ in 0..60 {
+        for _ in 0..24 {
             self.n += 1;
             let id = self.n.to_string();
             self.send(&json!({

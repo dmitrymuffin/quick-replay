@@ -40,6 +40,19 @@ pub fn available() -> bool {
     runs("ffmpeg") && runs("ffprobe")
 }
 
+/// Пишет строку в журнал событий рядом с настройками (log.txt). Журнал нужен, чтобы
+/// разбираться, почему запись не началась на чужой машине. Старше 200 КБ начинается заново.
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let p = crate::config::path().with_file_name("log.txt");
+    if std::fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"));
+    }
+}
+
 // ---------- кодировщики ----------
 // Порядок предпочтения: аппаратные NVIDIA, AMD, Intel, затем программный на процессоре.
 

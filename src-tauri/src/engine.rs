@@ -88,6 +88,13 @@ struct Engine {
     /// Копия настроек на текущий проход цикла: нужна при запуске OBS.
     cfg_snapshot: Config,
     encoder_pref: String,
+    /// Время запуска движка и учёт попыток пробной записи.
+    started: Instant,
+    verify_tries: u32,
+    verify_after: Option<Instant>,
+    /// С какого момента наш OBS висит на диалоге и когда это проверялось.
+    stuck_since: Option<Instant>,
+    last_stuck_check: Option<Instant>,
     last_scan: Option<Instant>,
     obs: Option<Obs>,
     setup_ok: bool,
@@ -169,14 +176,54 @@ impl Engine {
                         .args(["--minimize-to-tray"])
                         .spawn();
                     self.we_launched = true;
+                    crate::tools::log("OBS запущен в трее");
                 }
                 Err(anyhow!("нет связи с OBS: {e}"))
             }
         }
     }
 
+    /// Можно ли сейчас сделать пробную запись, никому не мешая: игра не на экране,
+    /// запись не идёт, пользователь не работает в OBS, попытки не исчерпаны.
+    fn should_verify(&self) -> bool {
+        !self.recording
+            && self.obs_dir.is_some()
+            && self.active_since.is_none()
+            && self.manual_pending.is_none()
+            && self.verify_tries < 8
+            && self.started.elapsed() > Duration::from_secs(4)
+            && self.verify_after.map(|t| Instant::now() >= t).unwrap_or(true)
+            && !win::has_visible_window("obs64.exe")
+    }
+
+    /// Секундная пробная запись выбранным кодировщиком. Файл пробы сразу удаляется.
+    /// Если кодировщик не завёлся, start() исключает его, и следующая попытка берёт другой.
+    fn verify(&mut self, c: &Config) -> bool {
+        self.verify_tries += 1;
+        self.verify_after = Some(Instant::now() + Duration::from_secs(4));
+        let began = std::time::SystemTime::now();
+        let fg = win::foreground().unwrap_or_default();
+        if let Err(e) = self.start(c, "Проверка", &Target::Display(fg.mon.0, fg.mon.1)) {
+            crate::tools::log(&format!("проверка кодировщика {}: попытка {} не удалась: {e}", self.encoder, self.verify_tries));
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        self.stop();
+        std::thread::sleep(Duration::from_millis(600));
+        if let Ok(rd) = std::fs::read_dir(&c.cache_dir) {
+            for f in rd.flatten() {
+                let fresh = f.metadata().and_then(|m| m.created()).map(|t| t >= began).unwrap_or(false);
+                if fresh && f.path().extension().and_then(|x| x.to_str()) == Some("mp4") {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+        true
+    }
+
     /// Принудительно завершает OBS, запущенный этой программой, и убирает метки сбоя.
     fn kill_our_obs(&mut self) {
+        crate::tools::log(&format!("OBS не отвечает или не начал запись (кодировщик {}): перезапуск", self.encoder));
         self.obs = None;
         self.setup_ok = false;
         self.setup_fail = None;
@@ -250,6 +297,7 @@ impl Engine {
             }
             return Err(anyhow!("кодировщик {failed} не запустился, пробую следующий"));
         }
+        crate::tools::log(&format!("запись начата: {name}, кодировщик {}", self.encoder));
         self.recording = true;
         self.preset = Some(name.to_string());
         self.target = Some(t.clone());
@@ -263,6 +311,7 @@ impl Engine {
             if let Err(e) = o.call("StopRecord", json!({})) {
                 self.error = Some(e.to_string());
             }
+            crate::tools::log("запись остановлена");
             std::thread::sleep(Duration::from_millis(400));
             let _ = obs::idle(o);
             // Окно OBS открыто, значит им пользуются: сразу возвращаем профиль пользователя.
@@ -326,6 +375,29 @@ impl Engine {
         if self.obs_dir.is_none() && self.last_scan.map(|t| now - t > Duration::from_secs(10)).unwrap_or(true) {
             self.last_scan = Some(now);
             self.obs_dir = obs::install_dir(&c.obs_dir);
+        }
+        // OBS, запущенный нами в трее, не принимает команды и при этом показывает окно:
+        // значит, он застрял на диалоге при старте (например, о кодировщике, которого нет).
+        // Через 10 секунд перезапускаем его со следующим кодировщиком.
+        if self.we_launched && !self.setup_ok && !self.recording {
+            if self.last_stuck_check.map(|t| now - t > Duration::from_secs(3)).unwrap_or(true) {
+                self.last_stuck_check = Some(now);
+                if win::has_visible_window("obs64.exe") {
+                    let since = *self.stuck_since.get_or_insert(now);
+                    if now - since > Duration::from_secs(10) {
+                        self.stuck_since = None;
+                        let failed = crate::tools::choose_encoder(&c.encoder);
+                        self.encoder = failed;
+                        crate::tools::mark_encoder_failed(failed);
+                        self.kill_our_obs();
+                        obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+                    }
+                } else {
+                    self.stuck_since = None;
+                }
+            }
+        } else {
+            self.stuck_since = None;
         }
         crate::tools::set_obs_dir(self.obs_dir.clone());
         if self.encoder_pref != c.encoder || self.cfg_snapshot.bitrate_kbps != c.bitrate_kbps {
@@ -493,6 +565,11 @@ pub fn run(
         we_launched: false,
         cfg_snapshot: Config::default(),
         encoder_pref: "auto".into(),
+        started: Instant::now(),
+        verify_tries: 0,
+        verify_after: None,
+        stuck_since: None,
+        last_stuck_check: None,
         last_scan: None,
         obs: None,
         setup_ok: false,
@@ -548,6 +625,23 @@ pub fn run(
             }
         }
         e.tick(&c);
+
+        // Кодировщик проверяется заранее, а не в момент, когда началась игра: один раз
+        // делается секундная пробная запись. Удачная обычная запись тоже считается проверкой.
+        let chosen = crate::tools::choose_encoder(&c.encoder);
+        if c.verified_encoder != chosen {
+            let verified = if e.recording && e.encoder == chosen {
+                true
+            } else {
+                e.should_verify() && e.verify(&c)
+            };
+            if verified {
+                let mut g = cfg.lock().unwrap();
+                crate::tools::log(&format!("кодировщик {} проверен записью", e.encoder));
+                g.verified_encoder = e.encoder.to_string();
+                let _ = crate::config::save(&g);
+            }
+        }
         {
             let mut s = status.lock().unwrap();
             s.last_game_ms = e.last_game_ms;
