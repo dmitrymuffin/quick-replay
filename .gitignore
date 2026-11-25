@@ -1,0 +1,8 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+# Проба собственного рекордера, в проект не входит
+spike-recorder/
+# Ключи подписи обновлений никогда не кладутся в репозиторий
+*.key
+*.key.pub

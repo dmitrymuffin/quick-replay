@@ -1,0 +1,527 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod engine;
+mod obs;
+mod segments;
+mod tools;
+mod win;
+
+use config::Config;
+use engine::{now_ms, Activity, Cmd, Status};
+use segments::Segment;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+const ACT_REPLAY: u8 = 1;
+const ACT_SAVE: u8 = 2;
+const ACT_MARK: u8 = 3;
+
+struct AppState {
+    cfg: Arc<Mutex<Config>>,
+    status: Arc<Mutex<Status>>,
+    activity: Arc<Mutex<Activity>>,
+    tx: Mutex<mpsc::Sender<Cmd>>,
+    probe: segments::ProbeCache,
+    /// Метки, поставленные горячей клавишей (миллисекунды Unix).
+    marks: Mutex<Vec<i64>>,
+    /// Момент, на который окно должно показать повтор.
+    pending_replay: Mutex<Option<i64>>,
+    hotkeys: Mutex<Vec<(Shortcut, u8)>>,
+    hotkey_err: Mutex<Option<String>>,
+    /// Результат последней проверки ffmpeg и её время.
+    ffmpeg_ok: Mutex<Option<(bool, Instant)>>,
+}
+
+impl AppState {
+    fn send(&self, cmd: Cmd) {
+        let _ = self.tx.lock().unwrap().send(cmd);
+    }
+    fn segments(&self) -> Vec<Segment> {
+        let dir = self.cfg.lock().unwrap().cache_dir.clone();
+        let recording = self.status.lock().unwrap().recording;
+        segments::list(&dir, &self.probe, recording)
+    }
+    /// Просит OBS закрыть текущий файл записи и ждёт ответа.
+    fn split(&self) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Split(tx));
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "OBS не ответил".to_string())?
+    }
+}
+
+fn marks_path() -> std::path::PathBuf {
+    config::path().with_file_name("marks.json")
+}
+
+fn load_marks() -> Vec<i64> {
+    std::fs::read_to_string(marks_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct Marks {
+    inactive: Vec<(i64, i64)>,
+    marks: Vec<i64>,
+}
+
+#[tauri::command]
+fn get_status(app: State<AppState>) -> Status {
+    let mut s = app.status.lock().unwrap().clone();
+    if s.error.is_none() {
+        s.error = app.hotkey_err.lock().unwrap().clone();
+    }
+    // Наличие ffmpeg проверяется редко: это запуск двух процессов.
+    let mut ff = app.ffmpeg_ok.lock().unwrap();
+    let stale = match *ff {
+        None => true,
+        Some((ok, at)) => !ok && at.elapsed() > Duration::from_secs(20),
+    };
+    if stale {
+        *ff = Some((tools::available(), Instant::now()));
+    }
+    s.ffmpeg = ff.map(|(ok, _)| ok).unwrap_or(false);
+    s
+}
+
+/// Докачивает собственную копию ffmpeg.
+#[tauri::command(async)]
+fn install_ffmpeg(app: State<AppState>) -> Result<(), String> {
+    tools::install().map_err(|e| e.to_string())?;
+    *app.ffmpeg_ok.lock().unwrap() = None;
+    Ok(())
+}
+
+/// Проверяет, есть ли новая версия в релизах на GitHub. Возвращает её номер.
+#[tauri::command]
+async fn check_update(handle: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = handle.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(found) => Ok(found.map(|u| u.version.clone())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Скачивает и ставит новую версию, затем перезапускает программу.
+#[tauri::command]
+async fn install_update(handle: AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    if handle.state::<AppState>().status.lock().unwrap().recording {
+        return Err("идёт запись: обновление можно поставить после её остановки".into());
+    }
+    let updater = handle.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("новых версий нет".into());
+    };
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    handle.restart()
+}
+
+#[tauri::command]
+fn get_config(app: State<AppState>) -> Config {
+    app.cfg.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_config(handle: AppHandle, app: State<AppState>, cfg: Config) -> Result<Config, String> {
+    let cfg = config::normalize(cfg);
+    config::save(&cfg).map_err(|e| e.to_string())?;
+    *app.cfg.lock().unwrap() = cfg.clone();
+    app.send(Cmd::Reload);
+    apply_hotkeys(&handle);
+    Ok(cfg)
+}
+
+#[tauri::command(async)]
+fn list_segments(app: State<AppState>) -> Vec<Segment> {
+    app.segments()
+}
+
+/// Закрывает текущий файл записи, чтобы последние секунды появились на таймлайне.
+#[tauri::command(async)]
+fn split_now(app: State<AppState>) -> Result<(), String> {
+    app.split()
+}
+
+#[tauri::command]
+fn set_manual(app: State<AppState>, on: bool) {
+    app.send(Cmd::Manual(on));
+}
+
+#[tauri::command(async)]
+fn export_clip(app: State<AppState>, start_ms: i64, end_ms: i64) -> Result<String, String> {
+    let clips = app.cfg.lock().unwrap().clips_dir.clone();
+    segments::export(&app.segments(), start_ms, end_ms, &clips).map_err(|e| e.to_string())
+}
+
+/// Неигровые отрезки записи и метки для таймлайна.
+#[tauri::command]
+fn get_marks(app: State<AppState>) -> Marks {
+    let a = app.activity.lock().unwrap();
+    let mut inactive = a.inactive.clone();
+    if let Some(start) = a.open {
+        inactive.push((start, now_ms()));
+    }
+    Marks { inactive, marks: app.marks.lock().unwrap().clone() }
+}
+
+/// Отдаёт окну момент повтора, запрошенный горячей клавишей.
+#[tauri::command]
+fn take_replay(app: State<AppState>) -> Option<i64> {
+    app.pending_replay.lock().unwrap().take()
+}
+
+/// Ставит OBS Studio: через winget в видимом окне консоли, а если его нет — открывает
+/// официальную страницу загрузки.
+#[tauri::command]
+fn install_obs() -> String {
+    use std::os::windows::process::CommandExt;
+    let has_winget = std::process::Command::new("winget")
+        .arg("--version")
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if has_winget {
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "start", "Установка OBS Studio", "cmd", "/k"])
+            .arg("winget install -e --id OBSProject.OBSStudio --accept-source-agreements --accept-package-agreements")
+            .spawn();
+        "winget".into()
+    } else {
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "start", "", "https://obsproject.com/download"])
+            .spawn();
+        "page".into()
+    }
+}
+
+#[tauri::command]
+fn reveal(path: String) {
+    let p = std::path::Path::new(&path);
+    let mut cmd = std::process::Command::new("explorer");
+    if p.is_dir() {
+        cmd.arg(p);
+    } else {
+        cmd.arg("/select,").arg(p);
+    }
+    let _ = cmd.spawn();
+}
+
+// ---------- окно ----------
+
+fn create_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let conf = app.config().app.windows.first()?;
+    tauri::WebviewWindowBuilder::from_config(app, conf)
+        .ok()?
+        .visible(false)
+        .focused(false)
+        .build()
+        .ok()
+}
+
+/// Переносит окно на монитор, где нет игры, если такой монитор есть.
+fn place_on_other_monitor(w: &tauri::WebviewWindow) {
+    let Some(fg) = win::foreground() else { return };
+    let Ok(Some(cur)) = w.current_monitor() else { return };
+    if (cur.position().x, cur.position().y) != fg.mon {
+        return;
+    }
+    let Ok(mons) = w.available_monitors() else { return };
+    let Some(m) = mons.iter().find(|m| (m.position().x, m.position().y) != fg.mon) else { return };
+    let _ = w.unmaximize();
+    let size = w.outer_size().unwrap_or(PhysicalSize::new(1320, 860));
+    let nw = size.width.min(m.size().width.saturating_sub(40));
+    let nh = size.height.min(m.size().height.saturating_sub(80));
+    let _ = w.set_size(PhysicalSize::new(nw, nh));
+    let _ = w.set_position(PhysicalPosition::new(m.position().x + 20, m.position().y + 20));
+}
+
+/// Показывает окно. Если оно выгружено из памяти, создаёт заново.
+/// Работает из отдельного потока: создание окна из обработчика событий на Windows зависает.
+fn show_main(app: &AppHandle, activate: bool, other_monitor: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let w = match app.get_webview_window("main") {
+            Some(w) => w,
+            None => match create_window(&app) {
+                Some(w) => w,
+                None => return,
+            },
+        };
+        if other_monitor {
+            place_on_other_monitor(&w);
+        }
+        if activate {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        } else if let Ok(h) = w.hwnd() {
+            win::show_no_activate(h.0 as isize);
+        }
+    });
+}
+
+/// Держит окно прогретым на время записи и выгружает его после двух минут простоя.
+fn window_keeper(app: AppHandle) {
+    let mut hidden_idle = 0u32;
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let st = app.state::<AppState>();
+        let warm = st.cfg.lock().unwrap().warm_window;
+        let recording = st.status.lock().unwrap().recording;
+        match app.get_webview_window("main") {
+            None => {
+                if warm && recording {
+                    let _ = create_window(&app);
+                }
+                hidden_idle = 0;
+            }
+            Some(w) => {
+                if !recording && !w.is_visible().unwrap_or(true) {
+                    hidden_idle += 3;
+                    if hidden_idle >= 120 {
+                        let _ = w.destroy();
+                        hidden_idle = 0;
+                    }
+                } else {
+                    hidden_idle = 0;
+                }
+            }
+        }
+    }
+}
+
+// ---------- горячие клавиши ----------
+
+fn apply_hotkeys(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let c = st.cfg.lock().unwrap().clone();
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut map = vec![];
+    let mut errs = vec![];
+    for (text, act) in [(&c.hotkey_replay, ACT_REPLAY), (&c.hotkey_save, ACT_SAVE), (&c.hotkey_mark, ACT_MARK)] {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match text.parse::<Shortcut>() {
+            Ok(sc) => match gs.register(sc) {
+                Ok(()) => map.push((sc, act)),
+                Err(_) => errs.push(format!("клавиша {text} занята другой программой")),
+            },
+            Err(_) => errs.push(format!("не удалось разобрать клавишу «{text}»")),
+        }
+    }
+    *st.hotkeys.lock().unwrap() = map;
+    *st.hotkey_err.lock().unwrap() = if errs.is_empty() { None } else { Some(errs.join("; ")) };
+}
+
+fn run_hotkey(app: AppHandle, act: u8) {
+    let st = app.state::<AppState>();
+    let now = now_ms();
+    let recording = st.status.lock().unwrap().recording;
+    let c = st.cfg.lock().unwrap().clone();
+    match act {
+        ACT_REPLAY => {
+            if recording {
+                let _ = st.split();
+            }
+            *st.pending_replay.lock().unwrap() = Some(now);
+            show_main(&app, !c.replay_no_focus, c.replay_other_monitor);
+            let _ = app.emit("replay", now);
+        }
+        ACT_SAVE => {
+            if recording {
+                let _ = st.split();
+            }
+            // Ждём, пока закрытый файл появится в списке готовых.
+            let t0 = Instant::now();
+            let segs = loop {
+                let segs = st.segments();
+                let fresh = segs
+                    .last()
+                    .map(|s| s.start_ms + (s.dur * 1000.0) as i64 >= now - 700)
+                    .unwrap_or(false);
+                if fresh || !recording || t0.elapsed() > Duration::from_secs(5) {
+                    break segs;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            };
+            let from = now - (c.save_last_s * 1000.0) as i64;
+            win::beep(segments::export(&segs, from, now, &c.clips_dir).is_ok());
+        }
+        ACT_MARK => {
+            let mut m = st.marks.lock().unwrap();
+            m.push(now);
+            let oldest = now - 7 * 24 * 3_600_000;
+            m.retain(|t| *t >= oldest);
+            let _ = std::fs::write(marks_path(), serde_json::to_string(&*m).unwrap_or_default());
+            win::beep(true);
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    // Вырезка клипа из командной строки: quick-replay --export <начало_мс> <конец_мс>
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--export") {
+        let c = config::load();
+        let segs = segments::list(&c.cache_dir, &Mutex::new(HashMap::new()), false);
+        let num = |i: usize| args.get(i).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        match segments::export(&segs, num(2), num(3), &c.clips_dir) {
+            Ok(p) => println!("{p}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Диагностика окружения: quick-replay --diag
+    if args.get(1).map(String::as_str) == Some("--diag") {
+        let c = config::load();
+        println!("obs_dir: {:?}", obs::install_dir(&c.obs_dir));
+        println!("websocket_enabled: {}", obs::websocket_enabled());
+        return;
+    }
+
+    let cfg = Arc::new(Mutex::new(config::load()));
+    let status = Arc::new(Mutex::new(Status::default()));
+    let activity = Arc::new(Mutex::new(Activity::default()));
+    let (tx, rx) = mpsc::channel();
+    {
+        let (cfg, status, activity) = (cfg.clone(), status.clone(), activity.clone());
+        std::thread::spawn(move || engine::run(cfg, status, activity, rx));
+    }
+
+    tauri::Builder::default()
+        // Повторный запуск не создаёт второй экземпляр, а открывает окно уже работающего.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, true, false)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(AppState {
+            cfg,
+            status,
+            activity,
+            tx: Mutex::new(tx),
+            probe: Mutex::new(HashMap::new()),
+            marks: Mutex::new(load_marks()),
+            pending_replay: Mutex::new(None),
+            hotkeys: Mutex::new(vec![]),
+            hotkey_err: Mutex::new(None),
+            ffmpeg_ok: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            get_config,
+            set_config,
+            list_segments,
+            split_now,
+            set_manual,
+            export_clip,
+            get_marks,
+            take_replay,
+            install_obs,
+            install_ffmpeg,
+            check_update,
+            install_update,
+            reveal
+        ])
+        .setup(|app| {
+            let show = MenuItem::with_id(app, "show", "Открыть", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &quit])?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("Quick Replay for OBS")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, ev| match ev.id.as_ref() {
+                    "show" => show_main(app, true, false),
+                    "quit" => {
+                        let (tx, rx) = mpsc::channel();
+                        app.state::<AppState>().send(Cmd::Quit(tx));
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        show_main(tray.app_handle(), true, false);
+                    }
+                })
+                .build(app)?;
+
+            app.handle().plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(|app, shortcut, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        let act = app
+                            .state::<AppState>()
+                            .hotkeys
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(s, _)| s == shortcut)
+                            .map(|(_, a)| *a);
+                        if let Some(act) = act {
+                            let app = app.clone();
+                            std::thread::spawn(move || run_hotkey(app, act));
+                        }
+                    })
+                    .build(),
+            )?;
+            apply_hotkeys(app.handle());
+
+            let handle = app.handle().clone();
+            std::thread::spawn(move || window_keeper(handle));
+
+            // С ключом --tray приложение стартует без окна, только значок в трее.
+            if !std::env::args().any(|a| a == "--tray") {
+                show_main(app.handle(), true, false);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Пока идёт запись, закрытое окно остаётся в памяти, чтобы повтор открывался мгновенно.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let st = window.state::<AppState>();
+                let warm = st.cfg.lock().unwrap().warm_window;
+                let recording = st.status.lock().unwrap().recording;
+                if warm && recording {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("ошибка запуска приложения")
+        .run(|_app, event| {
+            // Закрытие окна выгружает интерфейс, а слежение и запись продолжаются в трее.
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
+}

@@ -1,0 +1,502 @@
+//! Фоновый цикл: следит за активным окном и по правилам включает и выключает запись в OBS.
+
+use crate::config::{Config, Preset};
+use crate::obs::{self, Obs};
+use crate::segments;
+use crate::win::{self, Fg};
+use anyhow::{anyhow, Result};
+use serde::Serialize;
+use serde_json::json;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const NO_WINDOW: u32 = 0x0800_0000;
+
+pub enum Cmd {
+    Split(mpsc::Sender<Result<(), String>>),
+    Manual(bool),
+    Reload,
+    Quit(mpsc::Sender<()>),
+}
+
+/// Отрезки записи, когда игра не была на переднем плане (миллисекунды Unix).
+#[derive(Default)]
+pub struct Activity {
+    pub inactive: Vec<(i64, i64)>,
+    /// Начало текущего незакрытого отрезка.
+    pub open: Option<i64>,
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct Status {
+    /// Последний момент записи, когда игра была на переднем плане.
+    pub last_game_ms: Option<i64>,
+    pub recording: bool,
+    pub manual: bool,
+    pub preset: Option<String>,
+    pub fg_exe: String,
+    pub obs: bool,
+    /// Найден ли установленный OBS Studio.
+    pub obs_installed: bool,
+    /// Доступны ли ffmpeg и ffprobe (заполняется при выдаче статуса окну).
+    pub ffmpeg: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Target {
+    Display(i32, i32),
+    Fixed(usize),
+    Game(isize, String),
+}
+
+fn target_for(p: &Preset, fg: &Fg) -> Target {
+    if p.source == "game" {
+        Target::Game(fg.hwnd, obs::window_string(&fg.title, &fg.class, &fg.exe))
+    } else if p.monitor == "fixed" {
+        Target::Fixed(p.fixed_monitor)
+    } else {
+        Target::Display(fg.mon.0, fg.mon.1)
+    }
+}
+
+fn apply_target(o: &mut Obs, t: &Target) -> Result<()> {
+    match t {
+        Target::Display(x, y) => obs::show_display(o, Some((*x, *y)), 0),
+        Target::Fixed(i) => obs::show_display(o, None, *i),
+        Target::Game(_, w) => obs::show_game(o, w),
+    }
+}
+
+struct Engine {
+    activity: Arc<Mutex<Activity>>,
+    last_game_ms: Option<i64>,
+    /// Папка установки OBS, None — не найден.
+    obs_dir: Option<std::path::PathBuf>,
+    last_scan: Option<Instant>,
+    obs: Option<Obs>,
+    setup_ok: bool,
+    setup_fail: Option<(Instant, String)>,
+    last_connect: Option<Instant>,
+    last_launch: Option<Instant>,
+    recording: bool,
+    manual: bool,
+    /// После ручной остановки автозапуск ждёт, пока игра уйдёт с переднего плана.
+    hold: bool,
+    preset: Option<String>,
+    target: Option<Target>,
+    cand: Option<(Target, Instant)>,
+    active_since: Option<Instant>,
+    inactive_since: Option<Instant>,
+    retry_at: Option<Instant>,
+    manual_pending: Option<Instant>,
+    idle_since: Option<Instant>,
+    last_evict: Option<Instant>,
+    error: Option<String>,
+}
+
+fn obs_running() -> bool {
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq obs64.exe", "/NH"])
+        .creation_flags(NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("obs64.exe"))
+        .unwrap_or(false)
+}
+
+impl Engine {
+    /// Подключается к OBS. Если он не запущен и launch = true, запускает его свёрнутым в трей.
+    fn ensure_obs(&mut self, launch: bool) -> Result<()> {
+        if self.obs.as_ref().map(|o| o.broken).unwrap_or(false) {
+            self.obs = None;
+            self.setup_ok = false;
+        }
+        if self.obs.is_some() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if let Some(t) = self.last_connect {
+            if now - t < Duration::from_secs(1) {
+                return Err(anyhow!("нет связи с OBS"));
+            }
+        }
+        self.last_connect = Some(now);
+        match Obs::connect() {
+            Ok(mut o) => {
+                // Запись могла остаться от прошлого запуска приложения. Запись, которую
+                // пользователь ведёт сам в своём профиле, своей не считаем и не трогаем.
+                self.recording = obs::is_ours(&mut o) && o.recording().unwrap_or(false);
+                self.obs = Some(o);
+                Ok(())
+            }
+            Err(e) => {
+                let Some(dir) = self.obs_dir.clone() else {
+                    return Err(anyhow!("OBS Studio не установлен"));
+                };
+                let running = obs_running();
+                if running && !obs::websocket_enabled() {
+                    return Err(anyhow!(
+                        "в OBS выключен websocket: закройте OBS, приложение включит его само"
+                    ));
+                }
+                let may_launch = self.last_launch.map(|t| now - t > Duration::from_secs(45)).unwrap_or(true);
+                if launch && may_launch && !running {
+                    self.last_launch = Some(now);
+                    // OBS не запущен: метки сеанса остались от выгрузки, а его настройки
+                    // можно править, не боясь, что он их перезапишет.
+                    obs::clear_sentinel();
+                    let _ = obs::enable_websocket();
+                    let bin = dir.join("bin").join("64bit");
+                    let _ = Command::new(bin.join("obs64.exe"))
+                        .current_dir(&bin)
+                        .args(["--minimize-to-tray"])
+                        .spawn();
+                }
+                Err(anyhow!("нет связи с OBS: {e}"))
+            }
+        }
+    }
+
+    fn ensure_setup(&mut self, c: &Config, launch: bool) -> Result<()> {
+        self.ensure_obs(launch)?;
+        if !self.setup_ok {
+            // Неудачную настройку не повторяем чаще раза в 4 секунды.
+            let now = Instant::now();
+            if let Some((t, msg)) = &self.setup_fail {
+                if now - *t < Duration::from_secs(4) {
+                    return Err(anyhow!("{msg}"));
+                }
+            }
+            match obs::setup(self.obs.as_mut().unwrap(), c) {
+                Ok(()) => {
+                    self.setup_ok = true;
+                    self.setup_fail = None;
+                }
+                Err(e) => {
+                    self.setup_fail = Some((now, e.to_string()));
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, c: &Config, name: &str, t: &Target) -> Result<()> {
+        self.ensure_setup(c, true)?;
+        let o = self.obs.as_mut().unwrap();
+        apply_target(o, t)?;
+        // Источнику захвата нужно мгновение, чтобы выдать первый кадр.
+        std::thread::sleep(Duration::from_millis(300));
+        if let Err(e) = o.call("StartRecord", json!({})) {
+            let _ = obs::idle(o);
+            return Err(e);
+        }
+        self.recording = true;
+        self.preset = Some(name.to_string());
+        self.target = Some(t.clone());
+        self.cand = None;
+        self.inactive_since = None;
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(o) = self.obs.as_mut() {
+            if let Err(e) = o.call("StopRecord", json!({})) {
+                self.error = Some(e.to_string());
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = obs::idle(o);
+            // Окно OBS открыто, значит им пользуются: сразу возвращаем профиль пользователя.
+            if win::has_visible_window("obs64.exe") {
+                let _ = obs::restore_user(o);
+                self.setup_ok = false;
+            }
+        }
+        self.close_inactive(now_ms());
+        self.recording = false;
+        self.manual = false;
+        self.preset = None;
+        self.target = None;
+        self.cand = None;
+        self.active_since = None;
+        self.inactive_since = None;
+    }
+
+    fn close_inactive(&mut self, end: i64) {
+        let mut a = self.activity.lock().unwrap();
+        if let Some(start) = a.open.take() {
+            if end - start > 300 {
+                a.inactive.push((start, end));
+                let n = a.inactive.len();
+                if n > 500 {
+                    a.inactive.drain(..n - 500);
+                }
+            }
+        }
+    }
+
+    /// Ведёт момент ухода из игры и отрезки записи без игры на переднем плане.
+    fn track_activity(&mut self, in_game: bool) {
+        if !self.recording {
+            return;
+        }
+        let now = now_ms();
+        if in_game || self.manual {
+            self.last_game_ms = Some(now);
+            self.close_inactive(now);
+        } else {
+            let mut a = self.activity.lock().unwrap();
+            if a.open.is_none() {
+                a.open = Some(self.last_game_ms.unwrap_or(now));
+            }
+        }
+    }
+
+    fn tick(&mut self, c: &Config) {
+        let now = Instant::now();
+        let fg = win::foreground().unwrap_or_default();
+
+        let matched = c
+            .presets
+            .iter()
+            .find(|p| p.enabled && !fg.exe.is_empty() && p.exe.iter().any(|e| *e == fg.exe));
+
+        // Пока игры на переднем плане нет, OBS не трогаем: он может быть занят пользователем.
+        // Запуск OBS и переключение на наш профиль начинаются, когда игра из пресета
+        // вышла на передний план, то есть ещё до конца задержки старта.
+        if self.obs_dir.is_none() && self.last_scan.map(|t| now - t > Duration::from_secs(10)).unwrap_or(true) {
+            self.last_scan = Some(now);
+            self.obs_dir = obs::install_dir(&c.obs_dir);
+        }
+        if self.recording {
+            if let Err(e) = self.ensure_obs(false) {
+                self.error = Some(e.to_string());
+            }
+        } else if matched.is_some() {
+            match self.ensure_setup(c, true) {
+                Ok(()) => self.error = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        } else {
+            let _ = self.ensure_obs(false);
+            self.error = if self.obs_dir.is_none() { Some("OBS Studio не установлен".into()) } else { None };
+        }
+        let friend = c.friends.iter().any(|f| *f == fg.exe);
+
+        if let Some(p) = matched {
+            self.inactive_since = None;
+            let tgt = target_for(p, &fg);
+            if !self.recording {
+                if !self.hold {
+                    let since = *self.active_since.get_or_insert(now);
+                    let may_try = self.retry_at.map(|t| now >= t).unwrap_or(true);
+                    if may_try && (now - since).as_secs_f64() >= c.start_delay_s {
+                        match self.start(c, &p.name, &tgt) {
+                            Ok(()) => self.retry_at = None,
+                            Err(e) => {
+                                // OBS может ещё запускаться: повтор через секунду.
+                                self.error = Some(e.to_string());
+                                self.retry_at = Some(now + Duration::from_secs(1));
+                            }
+                        }
+                    }
+                }
+            } else if self.target.as_ref() != Some(&tgt) {
+                // Смена монитора или окна применяется, когда новое положение держится секунду.
+                let stable = matches!(&self.cand, Some((t, since)) if *t == tgt && now - *since >= Duration::from_secs(1));
+                if stable {
+                    if let Some(o) = self.obs.as_mut() {
+                        match apply_target(o, &tgt) {
+                            Ok(()) => {
+                                self.target = Some(tgt);
+                                self.preset = Some(p.name.clone());
+                            }
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
+                    }
+                    self.cand = None;
+                } else if !matches!(&self.cand, Some((t, _)) if *t == tgt) {
+                    self.cand = Some((tgt, now));
+                }
+            } else {
+                self.cand = None;
+            }
+        } else {
+            self.active_since = None;
+            self.cand = None;
+            self.hold = false;
+            if self.recording && !self.manual {
+                if friend {
+                    self.inactive_since = None;
+                } else {
+                    let since = *self.inactive_since.get_or_insert(now);
+                    if (now - since).as_secs_f64() >= c.stop_delay_s {
+                        self.stop();
+                    }
+                }
+            }
+        }
+
+        self.track_activity(matched.is_some());
+
+        // Отложенная ручная запись: ждём до 20 секунд, пока OBS запустится.
+        if let Some(t) = self.manual_pending {
+            if self.recording || now - t > Duration::from_secs(20) {
+                self.manual_pending = None;
+            } else {
+                self.manual(c, true);
+            }
+        }
+
+        // Долгий простой: OBS выгружается и вернётся вместе с игрой.
+        if self.recording || matched.is_some() || self.manual_pending.is_some() {
+            self.idle_since = None;
+        } else {
+            let since = *self.idle_since.get_or_insert(now);
+            if c.obs_idle_close_min > 0.0
+                && self.obs.is_some()
+                && (now - since).as_secs_f64() >= c.obs_idle_close_min * 60.0
+            {
+                self.close_obs();
+                self.idle_since = Some(now);
+            }
+        }
+
+        if self.last_evict.map(|t| now - t > Duration::from_secs(30)).unwrap_or(true) {
+            self.last_evict = Some(now);
+            segments::evict(&c.cache_dir, c.max_cache_gb, c.max_cache_hours);
+        }
+    }
+
+    /// Выгружает OBS, если он в нашем профиле, ничем не занят и его окно не открыто.
+    /// Штатный сигнал закрытия OBS в трее игнорирует, поэтому процесс завершается принудительно.
+    fn close_obs(&mut self) {
+        let Some(o) = self.obs.as_mut() else { return };
+        if !obs::can_close(o) || win::has_visible_window("obs64.exe") {
+            return;
+        }
+        // Перед выгрузкой возвращаем профиль пользователя, чтобы OBS, открытый им вручную,
+        // стартовал в привычном виде. OBS записывает выбор на диск сразу при переключении.
+        let _ = obs::restore_user(o);
+        self.obs = None;
+        self.setup_ok = false;
+        // После нашей выгрузки следующий запуск не должен ждать защитную паузу.
+        self.last_launch = None;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "obs64.exe"])
+            .creation_flags(NO_WINDOW)
+            .output();
+        std::thread::sleep(Duration::from_millis(1500));
+        obs::clear_sentinel();
+    }
+
+    fn manual(&mut self, c: &Config, on: bool) {
+        if on && !self.recording {
+            let fg = win::foreground().unwrap_or_default();
+            let t = Target::Display(fg.mon.0, fg.mon.1);
+            match self.start(c, "Вручную", &t) {
+                Ok(()) => {
+                    self.manual = true;
+                    self.manual_pending = None;
+                }
+                Err(e) => {
+                    // OBS мог быть выгружен и сейчас запускается: цикл повторит попытку.
+                    self.error = Some(e.to_string());
+                    self.manual_pending.get_or_insert(Instant::now());
+                }
+            }
+        } else if !on {
+            self.manual_pending = None;
+        }
+        if !on && self.recording {
+            self.stop();
+            self.hold = true;
+        }
+    }
+}
+
+pub fn run(
+    cfg: Arc<Mutex<Config>>,
+    status: Arc<Mutex<Status>>,
+    activity: Arc<Mutex<Activity>>,
+    rx: mpsc::Receiver<Cmd>,
+) {
+    let mut e = Engine {
+        activity,
+        last_game_ms: None,
+        obs_dir: None,
+        last_scan: None,
+        obs: None,
+        setup_ok: false,
+        setup_fail: None,
+        last_connect: None,
+        last_launch: None,
+        recording: false,
+        manual: false,
+        hold: false,
+        preset: None,
+        target: None,
+        cand: None,
+        active_since: None,
+        inactive_since: None,
+        retry_at: None,
+        manual_pending: None,
+        idle_since: None,
+        last_evict: None,
+        error: None,
+    };
+    loop {
+        let c = cfg.lock().unwrap().clone();
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                Cmd::Split(reply) => {
+                    let r = if !e.recording {
+                        Ok(())
+                    } else if let Some(o) = e.obs.as_mut() {
+                        o.call("SplitRecordFile", json!({})).map(|_| ()).map_err(|x| x.to_string())
+                    } else {
+                        Err("нет связи с OBS".to_string())
+                    };
+                    let _ = reply.send(r);
+                }
+                Cmd::Manual(on) => e.manual(&c, on),
+                Cmd::Reload => {
+                    e.setup_ok = false;
+                    e.setup_fail = None;
+                    e.obs_dir = obs::install_dir(&c.obs_dir);
+                }
+                Cmd::Quit(reply) => {
+                    if e.recording {
+                        e.stop();
+                    }
+                    if e.setup_ok {
+                        if let Some(o) = e.obs.as_mut() {
+                            let _ = obs::restore_user(o);
+                        }
+                    }
+                    let _ = reply.send(());
+                    return;
+                }
+            }
+        }
+        e.tick(&c);
+        {
+            let mut s = status.lock().unwrap();
+            s.last_game_ms = e.last_game_ms;
+            s.recording = e.recording;
+            s.manual = e.manual;
+            s.preset = e.preset.clone();
+            s.fg_exe = win::foreground().map(|f| f.exe).unwrap_or_default();
+            s.obs = e.obs.is_some();
+            s.obs_installed = e.obs_dir.is_some();
+            s.error = e.error.clone();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}

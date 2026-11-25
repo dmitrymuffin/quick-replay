@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Quick Replay for OBS</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <span id="dot"></span>
+    <span id="state">Запуск…</span>
+    <span id="fg"></span>
+    <span class="grow"></span>
+    <span id="err"></span>
+    <button id="btnRec">Записать вручную</button>
+    <button id="btnNow" title="Закрыть текущий файл записи и показать последние секунды">До текущего момента</button>
+    <button id="btnGetObs" class="primary" style="display:none" title="Реплей записывает экран через OBS Studio">Установить OBS</button>
+    <button id="btnGetFf" class="primary" style="display:none" title="ffmpeg нужен для таймлайна и вырезки клипов">Скачать ffmpeg</button>
+    <button id="btnUpdate" class="primary" style="display:none">Обновить</button>
+    <button id="btnWhy" title="Зачем это, если есть OBS?">?</button>
+    <button id="btnClips">Папка клипов</button>
+    <button id="btnSettings">Настройки</button>
+  </header>
+
+  <main id="stage">
+    <video id="va" class="on" preload="auto"></video>
+    <video id="vb" preload="auto"></video>
+    <div id="empty">Записей пока нет. Запись начнётся сама, когда игра из пресета окажется на переднем плане.</div>
+  </main>
+
+  <footer>
+    <div id="controls">
+      <button id="btnPrev" title="Кадр назад (клавиша ,)">◀❙</button>
+      <button id="btnPlay" title="Пробел">▶</button>
+      <button id="btnNext" title="Кадр вперёд (клавиша .)">❙▶</button>
+      <select id="speed" title="Скорость воспроизведения">
+        <option value="0.25">0,25×</option>
+        <option value="0.5">0,5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+      </select>
+      <span id="clock">—</span>
+      <button id="btnZoom" title="Сбросить увеличение (двойной клик по видео)">1×</button>
+      <input id="vol" type="range" min="0" max="1" step="0.01" value="1" title="Громкость">
+      <span class="grow"></span>
+      <button id="btnIn" title="Клавиша I">Начало</button>
+      <button id="btnOut" title="Клавиша O">Конец</button>
+      <button id="btnClear">Сбросить</button>
+      <span id="sel"></span>
+      <button id="btnSave" class="primary" disabled>Сохранить клип</button>
+      <button id="btnFit" title="Показать весь таймлайн">Весь таймлайн</button>
+    </div>
+    <canvas id="tl"></canvas>
+    <div id="hint">Таймлайн: клик и перетаскивание — перемотка · Shift + перетаскивание — выделить отрезок · колесо — масштаб · Shift + колесо — сдвиг. Видео: колесо — увеличение, перетаскивание — сдвиг, двойной клик — сброс</div>
+  </footer>
+
+  <dialog id="dlg">
+    <form method="dialog" id="form">
+      <h2>Настройки</h2>
+      <div class="grid">
+        <label>Папка кэша записи<input name="cache_dir" type="text"></label>
+        <label>Папка клипов<input name="clips_dir" type="text"></label>
+        <label>Лимит кэша, ГБ<input name="max_cache_gb" type="number" min="1" step="1"></label>
+        <label>Хранить не дольше, часов<input name="max_cache_hours" type="number" min="0.5" step="0.5"></label>
+        <label>Задержка старта, с<input name="start_delay_s" type="number" min="0" step="1"></label>
+        <label>Задержка остановки, с<input name="stop_delay_s" type="number" min="1" step="1"></label>
+        <label>Битрейт, кбит/с<input name="bitrate_kbps" type="number" min="1000" step="500"></label>
+        <label>Кадров в секунду<input name="fps" type="number" min="15" step="1"></label>
+        <label>Выгружать OBS после простоя, мин (0 — никогда)<input name="obs_idle_close_min" type="number" min="0" step="1"></label>
+        <label class="check"><input name="mute_mic" type="checkbox"> Не записывать микрофон</label>
+        <label class="wide">Папка OBS Studio (пусто — найти автоматически)<input name="obs_dir" type="text" placeholder="C:\Program Files\obs-studio"></label>
+        <label>Откат повтора от последнего момента игры, с<input name="rewind_s" type="number" min="0" step="1"></label>
+        <label class="check"><input name="warm_window" type="checkbox"> Держать окно в памяти во время записи</label>
+        <label>Клавиша «мгновенный повтор»<input name="hotkey_replay" type="text" placeholder="Ctrl+Shift+R"></label>
+        <label class="check"><input name="replay_no_focus" type="checkbox"> Повтор по клавише не забирает фокус у игры</label>
+        <label>Клавиша «сохранить последние секунды»<input name="hotkey_save" type="text" placeholder="Ctrl+Shift+S"></label>
+        <label>Сколько секунд сохранять<input name="save_last_s" type="number" min="2" step="1"></label>
+        <label>Клавиша «поставить метку»<input name="hotkey_mark" type="text" placeholder="Ctrl+Shift+M"></label>
+        <label class="check"><input name="replay_other_monitor" type="checkbox"> Повтор по клавише — на мониторе без игры</label>
+        <label class="wide">Процессы, которые не прерывают запись (через запятую)<input name="friends" type="text"></label>
+      </div>
+      <h3>Пресеты игр</h3>
+      <div id="presets"></div>
+      <button type="button" id="btnAddPreset">Добавить пресет</button>
+      <div class="actions">
+        <button type="button" id="btnCancel">Отмена</button>
+        <button type="button" id="btnApply" class="primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="why">
+    <h2>Зачем это, если есть OBS?</h2>
+    <p>OBS умеет записывать экран, но он — камера без монтажного стола. Чтобы посмотреть, что было минуту назад, запись нужно сначала сохранить, потом найти файл и открыть его в плеере. Включать и выключать запись тоже приходится руками.</p>
+    <p>Реплей добавляет то, чего в OBS нет:</p>
+    <ul>
+      <li>запись сама включается, когда игра на экране, и выключается, когда вы из неё вышли;</li>
+      <li>последние минуты можно сразу отмотать на таймлайне, ничего не сохраняя;</li>
+      <li>нужный момент вырезается в клип одной кнопкой или горячей клавишей;</li>
+      <li>старые записи удаляются сами, диск не забивается.</li>
+    </ul>
+    <p>OBS при этом работает в фоне и сам выгружается, когда не нужен. Открывать и настраивать его не придётся: реплей создаёт в нём отдельный профиль и не трогает ваши собственные сцены и настройки.</p>
+    <div class="actions"><button type="button" id="btnWhyClose" class="primary">Понятно</button></div>
+  </dialog>
+
+  <div id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

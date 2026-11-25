@@ -1,0 +1,573 @@
+//! Минимальный синхронный клиент obs-websocket v5 и настройка OBS под приложение.
+
+use crate::config::Config;
+use anyhow::{anyhow, bail, Result};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::time::Duration;
+use tungstenite::{Message, WebSocket};
+
+pub const PROFILE: &str = "Quick Replay";
+/// Папка профиля на диске: OBS заменяет пробелы в имени на подчёркивания.
+const PROFILE_DIR: &str = "Quick_Replay";
+pub const COLLECTION: &str = "Quick Replay";
+pub const SCENE_DISPLAY: &str = "Replay Display";
+pub const SCENE_GAME: &str = "Replay Game";
+/// Пустая сцена для простоя: источники захвата на ней не работают и не грузят систему.
+pub const SCENE_IDLE: &str = "Replay Idle";
+pub const IN_MONITOR: &str = "Replay Monitor";
+pub const IN_GAME: &str = "Replay Game Capture";
+pub const IN_AUDIO: &str = "Replay Desktop Audio";
+
+pub struct Obs {
+    ws: WebSocket<TcpStream>,
+    n: u64,
+    /// Соединение потеряно, клиент нужно пересоздать.
+    pub broken: bool,
+}
+
+fn b64(d: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(d)
+}
+
+fn obs_dir() -> PathBuf {
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(appdata).join("obs-studio")
+}
+
+/// Папка, куда установлен OBS (в ней лежит bin\64bit\obs64.exe).
+/// Порядок поиска: путь из настроек, запись установщика в реестре, стандартная папка.
+pub fn install_dir(custom: &str) -> Option<PathBuf> {
+    let has_exe = |p: &PathBuf| p.join("bin").join("64bit").join("obs64.exe").exists();
+    let mut candidates: Vec<PathBuf> = vec![];
+    if !custom.trim().is_empty() {
+        candidates.push(PathBuf::from(custom.trim()));
+    }
+    for wow32 in [true, false] {
+        if let Some(p) = crate::win::reg_default("SOFTWARE\\OBS Studio", wow32) {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    candidates.push(PathBuf::from(pf).join("obs-studio"));
+    candidates.into_iter().find(has_exe)
+}
+
+fn ws_config_path() -> PathBuf {
+    obs_dir().join("plugin_config").join("obs-websocket").join("config.json")
+}
+
+/// Включает сервер websocket в настройках OBS. Вызывается, только пока OBS не запущен:
+/// работающий OBS перезаписал бы файл. Возвращает true, если файл был изменён.
+pub fn enable_websocket() -> Result<bool> {
+    let path = ws_config_path();
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_else(|| json!({ "alerts_enabled": false, "first_load": false, "server_port": 4455 }));
+    let mut changed = false;
+    if v["server_enabled"].as_bool() != Some(true) {
+        v["server_enabled"] = json!(true);
+        changed = true;
+    }
+    // Без пароля сервер был бы открыт любому процессу на компьютере.
+    if v["server_password"].as_str().unwrap_or("").is_empty() {
+        let seed = format!(
+            "{:?}{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH),
+            std::process::id()
+        );
+        let hash = Sha256::digest(seed.as_bytes());
+        v["server_password"] = json!(hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());
+        changed = true;
+    }
+    if v["auth_required"].as_bool() != Some(true) {
+        v["auth_required"] = json!(true);
+        changed = true;
+    }
+    if changed {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&v)?)?;
+    }
+    Ok(changed)
+}
+
+/// Включён ли websocket в сохранённых настройках OBS.
+pub fn websocket_enabled() -> bool {
+    std::fs::read_to_string(ws_config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
+        .map(|v| v["server_enabled"].as_bool() == Some(true))
+        .unwrap_or(false)
+}
+
+// ---------- профиль пользователя ----------
+// Приложение работает в своём профиле и коллекции сцен. Чтобы не мешать тем, кто пользуется
+// OBS сам, оно запоминает, что было выбрано у пользователя, и возвращает это обратно.
+
+fn user_state_path() -> PathBuf {
+    crate::config::path().with_file_name("obs_user.json")
+}
+
+fn remember_user(key: &str, name: &str) {
+    let path = user_state_path();
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    if v[key].as_str() != Some(name) {
+        v[key] = json!(name);
+        let _ = std::fs::write(&path, v.to_string());
+    }
+}
+
+/// Возвращает в OBS профиль и коллекцию сцен, которые были у пользователя до нас.
+pub fn restore_user(obs: &mut Obs) -> Result<()> {
+    let v: Value = std::fs::read_to_string(user_state_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    if let Some(name) = v["collection"].as_str() {
+        let cl = obs.call("GetSceneCollectionList", json!({}))?;
+        if cl["currentSceneCollectionName"].as_str() == Some(COLLECTION)
+            && strings(&cl["sceneCollections"]).iter().any(|s| s == name)
+        {
+            obs.call("SetCurrentSceneCollection", json!({ "sceneCollectionName": name }))?;
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+    if let Some(name) = v["profile"].as_str() {
+        let pl = obs.call("GetProfileList", json!({}))?;
+        if pl["currentProfileName"].as_str() == Some(PROFILE)
+            && strings(&pl["profiles"]).iter().any(|s| s == name)
+        {
+            obs.call("SetCurrentProfile", json!({ "profileName": name }))?;
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+    Ok(())
+}
+
+fn ws_settings() -> (u16, String) {
+    let p = ws_config_path();
+    let v: Value = std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or(Value::Null);
+    let port = v["server_port"].as_u64().unwrap_or(4455) as u16;
+    let pass = v["server_password"].as_str().unwrap_or("").to_string();
+    (port, pass)
+}
+
+impl Obs {
+    pub fn connect() -> Result<Self> {
+        let (port, pass) = ws_settings();
+        let addr = format!("127.0.0.1:{port}");
+        let stream = TcpStream::connect_timeout(&addr.parse()?, Duration::from_millis(1500))?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let (ws, _) = tungstenite::client(format!("ws://{addr}"), stream)
+            .map_err(|e| anyhow!("handshake: {e}"))?;
+        let mut obs = Obs { ws, n: 0, broken: false };
+
+        let hello = obs.read()?;
+        let mut ident = json!({ "rpcVersion": 1, "eventSubscriptions": 0 });
+        if let Some(auth) = hello["d"].get("authentication") {
+            let salt = auth["salt"].as_str().unwrap_or("");
+            let challenge = auth["challenge"].as_str().unwrap_or("");
+            let secret = b64(&Sha256::digest(format!("{pass}{salt}").as_bytes()));
+            let answer = b64(&Sha256::digest(format!("{secret}{challenge}").as_bytes()));
+            ident["authentication"] = json!(answer);
+        }
+        obs.send(&json!({ "op": 1, "d": ident }))?;
+        let r = obs.read()?;
+        if r["op"].as_i64() != Some(2) {
+            bail!("OBS отклонил подключение");
+        }
+        Ok(obs)
+    }
+
+    fn send(&mut self, v: &Value) -> Result<()> {
+        if let Err(e) = self.ws.send(Message::text(v.to_string())) {
+            self.broken = true;
+            bail!("OBS: {e}");
+        }
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<Value> {
+        loop {
+            match self.ws.read() {
+                Ok(Message::Text(t)) => return Ok(serde_json::from_str(t.as_str())?),
+                Ok(Message::Close(_)) => {
+                    self.broken = true;
+                    bail!("OBS закрыл соединение");
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    self.broken = true;
+                    bail!("OBS: {e}");
+                }
+            }
+        }
+    }
+
+    /// Выполняет запрос. Код 207 (OBS не готов, например переключает профиль) повторяется.
+    pub fn call(&mut self, ty: &str, data: Value) -> Result<Value> {
+        for _ in 0..60 {
+            self.n += 1;
+            let id = self.n.to_string();
+            self.send(&json!({
+                "op": 6,
+                "d": { "requestType": ty, "requestId": id, "requestData": data }
+            }))?;
+            let d = loop {
+                let m = self.read()?;
+                if m["op"].as_i64() == Some(7) && m["d"]["requestId"].as_str() == Some(&id) {
+                    break m["d"].clone();
+                }
+            };
+            let st = &d["requestStatus"];
+            if st["result"].as_bool() == Some(true) {
+                return Ok(d["responseData"].clone());
+            }
+            let code = st["code"].as_i64().unwrap_or(0);
+            if code == 207 {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            bail!("{ty}: {} (код {code})", st["comment"].as_str().unwrap_or("ошибка"));
+        }
+        bail!("{ty}: OBS не готов")
+    }
+
+    pub fn recording(&mut self) -> Result<bool> {
+        Ok(self.call("GetRecordStatus", json!({}))?["outputActive"].as_bool().unwrap_or(false))
+    }
+}
+
+/// Выбран ли сейчас в OBS профиль приложения.
+pub fn is_ours(obs: &mut Obs) -> bool {
+    obs.call("GetProfileList", json!({}))
+        .map(|v| v["currentProfileName"].as_str() == Some(PROFILE))
+        .unwrap_or(false)
+}
+
+/// Можно ли выгрузить OBS: он в нашем профиле и ничем не занят.
+pub fn can_close(obs: &mut Obs) -> bool {
+    let active = |obs: &mut Obs, req: &str| {
+        obs.call(req, json!({})).map(|v| v["outputActive"].as_bool().unwrap_or(true)).unwrap_or(true)
+    };
+    let ours = obs
+        .call("GetProfileList", json!({}))
+        .map(|v| v["currentProfileName"].as_str() == Some(PROFILE))
+        .unwrap_or(false);
+    ours && !active(obs, "GetRecordStatus")
+        && !active(obs, "GetStreamStatus")
+        && !active(obs, "GetVirtualCamStatus")
+}
+
+/// Убирает метки незавершённого сеанса, чтобы OBS после принудительной выгрузки
+/// не спрашивал про безопасный режим.
+pub fn clear_sentinel() {
+    if let Ok(rd) = std::fs::read_dir(obs_dir().join(".sentinel")) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("run_") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+fn names(v: &Value, key: &str) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(|x| x[key].as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+fn encoder_json(c: &Config) -> String {
+    serde_json::to_string_pretty(&json!({
+        "rate_control": "VBR",
+        "bitrate": c.bitrate_kbps,
+        "max_bitrate": c.bitrate_kbps * 2,
+        "keyint_sec": 1,
+        "preset": "p5",
+        "profile": "high",
+        "bf": 2
+    }))
+    .unwrap()
+}
+
+/// Создаёт и настраивает отдельный профиль и коллекцию сцен. Чужие профили не меняет.
+pub fn setup(obs: &mut Obs, c: &Config) -> Result<()> {
+    std::fs::create_dir_all(&c.cache_dir)?;
+    std::fs::create_dir_all(&c.clips_dir)?;
+    if obs.recording()? {
+        bail!("в OBS уже идёт запись, настройка отложена");
+    }
+
+    // --- профиль
+    let pl = obs.call("GetProfileList", json!({}))?;
+    let cur = pl["currentProfileName"].as_str().unwrap_or("").to_string();
+    let profiles = strings(&pl["profiles"]);
+    if cur != PROFILE && !cur.is_empty() {
+        remember_user("profile", &cur);
+    }
+    let mut changed = false;
+    if !profiles.iter().any(|p| p == PROFILE) {
+        obs.call("CreateProfile", json!({ "profileName": PROFILE }))?;
+        changed = true;
+        // OBS ещё дозаполняет новый профиль значениями по умолчанию.
+        std::thread::sleep(Duration::from_millis(1500));
+    } else if cur != PROFILE {
+        obs.call("SetCurrentProfile", json!({ "profileName": PROFILE }))?;
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+
+    let (w, h) = crate::win::primary_size();
+    let (w, h, fps, seg) = (w.to_string(), h.to_string(), c.fps.to_string(), c.segment_minutes.to_string());
+    let params: Vec<(&str, &str, &str)> = vec![
+        ("Output", "Mode", "Advanced"),
+        ("Output", "FilenameFormatting", "%CCYY-%MM-%DD %hh-%mm-%ss"),
+        ("AdvOut", "RecType", "Standard"),
+        ("AdvOut", "RecFilePath", &c.cache_dir),
+        ("AdvOut", "RecFormat2", "hybrid_mp4"),
+        ("AdvOut", "RecEncoder", "obs_nvenc_h264_tex"),
+        ("AdvOut", "RecTracks", "1"),
+        ("AdvOut", "RecSplitFile", "true"),
+        ("AdvOut", "RecSplitFileType", "Time"),
+        ("AdvOut", "RecSplitFileTime", &seg),
+        ("AdvOut", "RecSplitFileResetTimestamps", "true"),
+        ("Video", "BaseCX", &w),
+        ("Video", "BaseCY", &h),
+        ("Video", "OutputCX", &w),
+        ("Video", "OutputCY", &h),
+        ("Video", "FPSType", "1"),
+        ("Video", "FPSInt", &fps),
+    ];
+    // Проходы повторяются, пока проверка не подтвердит, что все значения на месте.
+    for pass in 0..4 {
+        let mut dirty = false;
+        for (cat, name, val) in &params {
+            let g = obs.call(
+                "GetProfileParameter",
+                json!({ "parameterCategory": cat, "parameterName": name }),
+            )?;
+            if g["parameterValue"].as_str() != Some(val) {
+                obs.call(
+                    "SetProfileParameter",
+                    json!({ "parameterCategory": cat, "parameterName": name, "parameterValue": val }),
+                )?;
+                dirty = true;
+            }
+        }
+        if !dirty {
+            break;
+        }
+        changed = true;
+        if pass == 3 {
+            bail!("OBS не сохраняет настройки профиля");
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
+    let enc_path = obs_dir().join("basic").join("profiles").join(PROFILE_DIR).join("recordEncoder.json");
+    let enc = encoder_json(c);
+    if std::fs::read_to_string(&enc_path).ok().as_deref() != Some(enc.as_str()) {
+        if let Some(d) = enc_path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&enc_path, &enc)?;
+        changed = true;
+    }
+
+    // OBS применяет режим вывода и кодировщик только при загрузке профиля.
+    if changed {
+        if let Some(other) = profiles.iter().find(|p| p.as_str() != PROFILE) {
+            obs.call("SetCurrentProfile", json!({ "profileName": other }))?;
+            std::thread::sleep(Duration::from_millis(700));
+            obs.call("SetCurrentProfile", json!({ "profileName": PROFILE }))?;
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+
+    // --- коллекция сцен
+    let cl = obs.call("GetSceneCollectionList", json!({}))?;
+    if let Some(cur) = cl["currentSceneCollectionName"].as_str() {
+        if cur != COLLECTION && !cur.is_empty() {
+            remember_user("collection", cur);
+        }
+    }
+    if !strings(&cl["sceneCollections"]).iter().any(|s| s == COLLECTION) {
+        obs.call("CreateSceneCollection", json!({ "sceneCollectionName": COLLECTION }))?;
+        std::thread::sleep(Duration::from_millis(700));
+    } else if cl["currentSceneCollectionName"].as_str() != Some(COLLECTION) {
+        obs.call("SetCurrentSceneCollection", json!({ "sceneCollectionName": COLLECTION }))?;
+        std::thread::sleep(Duration::from_millis(700));
+    }
+
+    let (cw, ch) = crate::win::primary_size();
+    ensure_scene(obs, SCENE_DISPLAY, IN_MONITOR, "monitor_capture", json!({ "capture_cursor": true }), cw, ch)?;
+    ensure_scene(
+        obs,
+        SCENE_GAME,
+        IN_GAME,
+        "game_capture",
+        json!({ "capture_mode": "any_fullscreen", "capture_cursor": true }),
+        cw,
+        ch,
+    )?;
+
+    // --- звук
+    let sp = obs.call("GetSpecialInputs", json!({}))?;
+    if sp["desktop1"].as_str().is_none() {
+        let inputs = names(&obs.call("GetInputList", json!({}))?["inputs"], "inputName");
+        if !inputs.iter().any(|i| i == IN_AUDIO) {
+            obs.call(
+                "CreateInput",
+                json!({
+                    "sceneName": SCENE_DISPLAY, "inputName": IN_AUDIO,
+                    "inputKind": "wasapi_output_capture",
+                    "inputSettings": { "device_id": "default" }
+                }),
+            )?;
+        }
+        for scene in [SCENE_DISPLAY, SCENE_GAME] {
+            let has = obs
+                .call("GetSceneItemId", json!({ "sceneName": scene, "sourceName": IN_AUDIO }))
+                .is_ok();
+            if !has {
+                obs.call("CreateSceneItem", json!({ "sceneName": scene, "sourceName": IN_AUDIO }))?;
+            }
+        }
+    }
+    if let Some(mic) = sp["mic1"].as_str() {
+        obs.call("SetInputMute", json!({ "inputName": mic, "inputMuted": c.mute_mic }))?;
+    }
+
+    let scenes = names(&obs.call("GetSceneList", json!({}))?["scenes"], "sceneName");
+    if !scenes.iter().any(|s| s == SCENE_IDLE) {
+        obs.call("CreateScene", json!({ "sceneName": SCENE_IDLE }))?;
+    }
+    idle(obs)
+}
+
+/// Переводит OBS на пустую сцену, пока запись не идёт.
+pub fn idle(obs: &mut Obs) -> Result<()> {
+    obs.call("SetCurrentProgramScene", json!({ "sceneName": SCENE_IDLE }))?;
+    Ok(())
+}
+
+fn ensure_scene(
+    obs: &mut Obs,
+    scene: &str,
+    input: &str,
+    kind: &str,
+    settings: Value,
+    w: i32,
+    h: i32,
+) -> Result<()> {
+    let scenes = names(&obs.call("GetSceneList", json!({}))?["scenes"], "sceneName");
+    if !scenes.iter().any(|s| s == scene) {
+        obs.call("CreateScene", json!({ "sceneName": scene }))?;
+    }
+    let inputs = names(&obs.call("GetInputList", json!({}))?["inputs"], "inputName");
+    let id = if !inputs.iter().any(|i| i == input) {
+        obs.call(
+            "CreateInput",
+            json!({ "sceneName": scene, "inputName": input, "inputKind": kind, "inputSettings": settings }),
+        )?["sceneItemId"]
+            .clone()
+    } else {
+        match obs.call("GetSceneItemId", json!({ "sceneName": scene, "sourceName": input })) {
+            Ok(v) => v["sceneItemId"].clone(),
+            Err(_) => obs.call("CreateSceneItem", json!({ "sceneName": scene, "sourceName": input }))?
+                ["sceneItemId"]
+                .clone(),
+        }
+    };
+    obs.call(
+        "SetSceneItemTransform",
+        json!({
+            "sceneName": scene, "sceneItemId": id,
+            "sceneItemTransform": {
+                "positionX": 0, "positionY": 0, "alignment": 5,
+                "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsAlignment": 0,
+                "boundsWidth": w, "boundsHeight": h
+            }
+        }),
+    )?;
+    Ok(())
+}
+
+/// Мониторы, как их видит OBS: (левый верхний угол, идентификатор).
+pub fn monitors(obs: &mut Obs) -> Result<Vec<(Option<(i32, i32)>, String)>> {
+    let r = obs.call(
+        "GetInputPropertiesListPropertyItems",
+        json!({ "inputName": IN_MONITOR, "propertyName": "monitor_id" }),
+    )?;
+    let mut out = vec![];
+    for it in r["propertyItems"].as_array().cloned().unwrap_or_default() {
+        let (Some(name), Some(id)) = (it["itemName"].as_str(), it["itemValue"].as_str()) else {
+            continue;
+        };
+        if id.is_empty() || id == "DUMMY" {
+            continue;
+        }
+        out.push((parse_origin(name), id.to_string()));
+    }
+    Ok(out)
+}
+
+/// Достаёт "@ x,y" из названия монитора в списке OBS.
+fn parse_origin(name: &str) -> Option<(i32, i32)> {
+    let rest = name.rsplit('@').next()?.trim_start();
+    let end = rest.find(|ch: char| !(ch.is_ascii_digit() || ch == '-' || ch == ',')).unwrap_or(rest.len());
+    let mut it = rest[..end].split(',');
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+pub fn show_display(obs: &mut Obs, origin: Option<(i32, i32)>, index: usize) -> Result<()> {
+    let mons = monitors(obs)?;
+    let pick = origin
+        .and_then(|o| mons.iter().find(|m| m.0 == Some(o)))
+        .or_else(|| mons.get(index))
+        .or_else(|| mons.first())
+        .ok_or_else(|| anyhow!("OBS не видит ни одного монитора"))?;
+    obs.call(
+        "SetInputSettings",
+        json!({ "inputName": IN_MONITOR, "inputSettings": { "monitor_id": pick.1 }, "overlay": true }),
+    )?;
+    obs.call("SetCurrentProgramScene", json!({ "sceneName": SCENE_DISPLAY }))?;
+    Ok(())
+}
+
+pub fn show_game(obs: &mut Obs, window: &str) -> Result<()> {
+    obs.call(
+        "SetInputSettings",
+        json!({
+            "inputName": IN_GAME,
+            "inputSettings": { "capture_mode": "window", "window": window, "priority": 1 },
+            "overlay": true
+        }),
+    )?;
+    obs.call("SetCurrentProgramScene", json!({ "sceneName": SCENE_GAME }))?;
+    Ok(())
+}
+
+/// Строка окна в формате OBS: "заголовок:класс:exe".
+pub fn window_string(title: &str, class: &str, exe: &str) -> String {
+    let enc = |s: &str| s.replace('#', "#22").replace(':', "#3A");
+    format!("{}:{}:{}", enc(title), enc(class), enc(exe))
+}

@@ -1,0 +1,175 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Preset {
+    pub name: String,
+    pub enabled: bool,
+    /// Имена исполняемых файлов, по которым определяется игра.
+    pub exe: Vec<String>,
+    /// "display" — захват экрана, "game" — захват игры.
+    pub source: String,
+    /// "follow" — монитор активного окна, "fixed" — монитор с номером fixed_monitor.
+    pub monitor: String,
+    pub fixed_monitor: usize,
+}
+
+impl Default for Preset {
+    fn default() -> Self {
+        Preset {
+            name: String::new(),
+            enabled: true,
+            exe: vec![],
+            source: "display".into(),
+            monitor: "follow".into(),
+            fixed_monitor: 0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub cache_dir: String,
+    pub clips_dir: String,
+    pub max_cache_gb: f64,
+    pub max_cache_hours: f64,
+    pub start_delay_s: f64,
+    pub stop_delay_s: f64,
+    pub segment_minutes: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub mute_mic: bool,
+    /// Через сколько минут простоя выгружать OBS из памяти. 0 — не выгружать.
+    pub obs_idle_close_min: f64,
+    /// Папка установки OBS. Пусто — искать автоматически.
+    pub obs_dir: String,
+    /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
+    pub rewind_s: f64,
+    /// Держать окно в памяти, пока идёт запись, чтобы повтор открывался мгновенно.
+    pub warm_window: bool,
+    /// Горячие клавиши. Пустая строка отключает действие.
+    pub hotkey_replay: String,
+    pub hotkey_save: String,
+    pub hotkey_mark: String,
+    /// Сколько секунд сохраняет клавиша быстрого клипа.
+    pub save_last_s: f64,
+    /// Повтор по клавише не забирает фокус у игры.
+    pub replay_no_focus: bool,
+    /// Повтор по клавише переносит окно на монитор без игры, если такой есть.
+    pub replay_other_monitor: bool,
+    /// Процессы, которые не прерывают запись, когда на них уходит фокус.
+    pub friends: Vec<String>,
+    pub presets: Vec<Preset>,
+}
+
+fn videos_dir() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+    PathBuf::from(home).join("Videos").join("Quick Replay")
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let base = videos_dir();
+        Config {
+            cache_dir: base.join("cache").to_string_lossy().into_owned(),
+            clips_dir: base.join("clips").to_string_lossy().into_owned(),
+            max_cache_gb: 50.0,
+            max_cache_hours: 12.0,
+            start_delay_s: 5.0,
+            stop_delay_s: 20.0,
+            segment_minutes: 1,
+            fps: 60,
+            bitrate_kbps: 16000,
+            mute_mic: true,
+            obs_idle_close_min: 5.0,
+            obs_dir: String::new(),
+            rewind_s: 5.0,
+            warm_window: true,
+            hotkey_replay: "Ctrl+Shift+R".into(),
+            hotkey_save: "Ctrl+Shift+S".into(),
+            hotkey_mark: "Ctrl+Shift+M".into(),
+            save_last_s: 30.0,
+            replay_no_focus: true,
+            replay_other_monitor: true,
+            friends: vec!["eve-o preview.exe".into()],
+            presets: vec![
+                Preset {
+                    name: "EVE Online".into(),
+                    exe: vec!["exefile.exe".into()],
+                    ..Default::default()
+                },
+                Preset {
+                    name: "Deadlock".into(),
+                    exe: vec!["deadlock.exe".into(), "project8.exe".into()],
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+}
+
+pub fn path() -> PathBuf {
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(appdata).join("quick-replay").join("config.json")
+}
+
+/// Переносит настройки из папки прежнего названия программы (obs-replay).
+fn migrate_old() {
+    let new = path();
+    if new.exists() {
+        return;
+    }
+    let (Some(new_dir), Ok(appdata)) = (new.parent(), std::env::var("APPDATA")) else { return };
+    let old_dir = PathBuf::from(appdata).join("obs-replay");
+    if !old_dir.join("config.json").exists() || std::fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+    for f in ["config.json", "marks.json", "obs_user.json"] {
+        let _ = std::fs::copy(old_dir.join(f), new_dir.join(f));
+    }
+}
+
+pub fn load() -> Config {
+    migrate_old();
+    let cfg = std::fs::read_to_string(path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Config>(&s).ok())
+        .unwrap_or_default();
+    normalize(cfg)
+}
+
+pub fn normalize(mut c: Config) -> Config {
+    let lower = |v: &mut Vec<String>| {
+        *v = v
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    lower(&mut c.friends);
+    for p in &mut c.presets {
+        lower(&mut p.exe);
+    }
+    c.segment_minutes = c.segment_minutes.clamp(1, 30);
+    c.fps = c.fps.clamp(15, 240);
+    c.bitrate_kbps = c.bitrate_kbps.clamp(1000, 150_000);
+    c.max_cache_gb = c.max_cache_gb.max(1.0);
+    c.max_cache_hours = c.max_cache_hours.max(0.1);
+    c.obs_idle_close_min = c.obs_idle_close_min.max(0.0);
+    c.rewind_s = c.rewind_s.clamp(0.0, 600.0);
+    c.save_last_s = c.save_last_s.clamp(2.0, 3600.0);
+    c.start_delay_s = c.start_delay_s.max(0.0);
+    c.stop_delay_s = c.stop_delay_s.max(1.0);
+    c
+}
+
+pub fn save(c: &Config) -> anyhow::Result<()> {
+    let p = path();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(p, serde_json::to_string_pretty(c)?)?;
+    Ok(())
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quick Replay for OBS",
+  "mainBinaryName": "quick-replay",
+  "version": "0.1.0",
+  "identifier": "io.github.dmitrymuffin.quickreplay",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Quick Replay for OBS",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 620
+      }
+    ],
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**", "**/*"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "publisher": "dmitrymuffin",
+    "shortDescription": "Мгновенные повторы и клипы поверх OBS Studio",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Russian", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwOTMwOEY4QjM1ODNERTUKUldUbFBWaXorQWlUQUk0eWcrZXBRVlg4MXpZMUQxYWl1ME91Z2RRelplYnBwenA1U3EzanhoSGQK",
+      "endpoints": ["https://github.com/dmitrymuffin/quick-replay/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

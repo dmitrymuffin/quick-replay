@@ -1,0 +1,616 @@
+const T = window.__TAURI__;
+const invoke = T ? T.core.invoke : async () => { throw new Error('нет связи с приложением'); };
+const fileUrl = (p) => T.core.convertFileSrc(p);
+const $ = (id) => document.getElementById(id);
+
+// ---------- данные таймлайна ----------
+// Сегменты идут подряд без разрывов по "виртуальной" шкале v (секунды записи).
+// Позиции воспроизведения и выделения хранятся в реальном времени (мс), чтобы
+// не съезжать, когда старые сегменты удаляются из кэша.
+let segs = [];
+let total = 0;
+let view = { a: 0, b: 1 };
+let playMs = null, inMs = null, outMs = null;
+let status = { recording: false };
+let marks = { inactive: [], marks: [] };
+let cfg = null;
+// Повтор доигрывает до этого момента и замирает на последнем кадре игры.
+let stopAtMs = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function rebuild(list) {
+  const oldFirst = segs[0];
+  const wasFull = !segs.length || (view.a <= 0.001 && view.b >= total - 0.001);
+  const wasAtEnd = view.b >= total - 0.001;
+  const oldTotal = total;
+  let v = 0, prevEnd = null;
+  for (const s of list) {
+    s.end_ms = s.start_ms + s.dur * 1000;
+    s.v = v;
+    s.newSession = prevEnd === null || s.start_ms - prevEnd > 3000;
+    prevEnd = s.end_ms;
+    v += s.dur;
+  }
+  // Если из начала кэша удалили сегменты, сдвигаем окно просмотра на ту же величину.
+  let shift = 0;
+  if (oldFirst && list.length) {
+    const same = list.find((s) => s.path === oldFirst.path);
+    shift = same ? same.v : -1;
+  }
+  segs = list;
+  total = v;
+  if (wasFull || shift < 0) {
+    view = { a: 0, b: Math.max(total, 1) };
+  } else {
+    view.a += shift; view.b += shift;
+    if (wasAtEnd && total > oldTotal) { const w = view.b - view.a; view.b = total; view.a = Math.max(0, total - w); }
+  }
+  $('empty').classList.toggle('hidden', segs.length > 0);
+  if (playMs === null && segs.length) seekMs(segs[segs.length - 1].start_ms);
+  draw();
+}
+
+function locate(ms) {
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (ms < s.start_ms) return { i, off: 0, ms: s.start_ms };
+    if (ms < s.end_ms) return { i, off: (ms - s.start_ms) / 1000, ms };
+  }
+  if (!segs.length) return null;
+  const i = segs.length - 1;
+  return { i, off: Math.max(0, segs[i].dur - 0.05), ms: segs[i].end_ms };
+}
+function msToV(ms) {
+  const l = locate(ms);
+  return l ? segs[l.i].v + (l.ms - segs[l.i].start_ms) / 1000 : 0;
+}
+function vToMs(v) {
+  for (const s of segs) if (v < s.v + s.dur) return s.start_ms + Math.max(0, v - s.v) * 1000;
+  return segs.length ? segs[segs.length - 1].end_ms : 0;
+}
+
+// ---------- плеер: два видео для перехода между сегментами без паузы ----------
+const vids = [$('va'), $('vb')];
+let act = 0, curPath = null, nextPath = null, playing = false, pendingSeek = null;
+const A = () => vids[act], S = () => vids[1 - act];
+const segByPath = (p) => segs.findIndex((s) => s.path === p);
+
+function showActive() {
+  vids[act].classList.add('on');
+  vids[1 - act].classList.remove('on');
+  vids[1 - act].pause();
+}
+
+function seekMs(ms) {
+  const l = locate(ms);
+  if (!l) return;
+  playMs = l.ms;
+  const seg = segs[l.i], v = A();
+  if (curPath !== seg.path) {
+    curPath = seg.path; nextPath = null; pendingSeek = null;
+    v.dataset.t = l.off;
+    v.src = fileUrl(seg.path);
+    v.addEventListener('loadedmetadata', () => {
+      v.currentTime = +v.dataset.t || 0;
+      if (playing) v.play().catch(() => {});
+    }, { once: true });
+  } else if (v.readyState >= 1) {
+    if (v.seeking) pendingSeek = l.off; else v.currentTime = l.off;
+  } else {
+    v.dataset.t = l.off;
+  }
+  draw();
+}
+
+for (const v of vids) {
+  v.addEventListener('seeked', () => {
+    if (v === A() && pendingSeek !== null) { const t = pendingSeek; pendingSeek = null; v.currentTime = t; }
+  });
+  v.addEventListener('ended', () => {
+    if (v !== A()) return;
+    const i = segByPath(curPath);
+    const next = i >= 0 ? segs[i + 1] : null;
+    if (!next) { setPlaying(false); return; }
+    if (nextPath === next.path && S().readyState >= 2) {
+      act = 1 - act; curPath = next.path; nextPath = null;
+      showActive();
+      A().play().catch(() => {});
+    } else {
+      seekMs(next.start_ms);
+    }
+  });
+  v.addEventListener('error', () => { if (v === A() && v.src) toast('Не удалось открыть сегмент записи', true); });
+}
+
+function setPlaying(on) {
+  playing = on && segs.length > 0;
+  $('btnPlay').textContent = playing ? '❚❚' : '▶';
+  if (playing) {
+    if (playMs !== null && playMs >= segs[segs.length - 1].end_ms - 200) seekMs(segs[0].start_ms);
+    A().play().catch(() => {});
+  } else {
+    A().pause();
+    stopAtMs = null;
+  }
+}
+
+function setSpeed(rate) {
+  for (const v of vids) { v.defaultPlaybackRate = rate; v.playbackRate = rate; }
+  $('speed').value = String(rate);
+}
+
+// Покадровый шаг: dir = -1 или 1.
+function stepFrame(dir) {
+  if (playMs === null) return;
+  setPlaying(false);
+  seekMs(playMs + dir * (1000 / ((cfg && cfg.fps) || 60)));
+}
+
+// ---------- увеличение картинки ----------
+let zoom = { z: 1, x: 0, y: 0 };
+function applyZoom() {
+  const st = $('stage'), W = st.clientWidth, H = st.clientHeight;
+  zoom.x = Math.min(0, Math.max(W - W * zoom.z, zoom.x));
+  zoom.y = Math.min(0, Math.max(H - H * zoom.z, zoom.y));
+  for (const v of vids) v.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})`;
+  st.classList.toggle('zoomed', zoom.z > 1);
+  $('btnZoom').textContent = (Math.round(zoom.z * 10) / 10) + '×';
+}
+function resetZoom() { zoom = { z: 1, x: 0, y: 0 }; applyZoom(); }
+
+function frame() {
+  const v = A();
+  if (playing && curPath && v.readyState >= 2 && !v.seeking) {
+    const i = segByPath(curPath);
+    if (i < 0) { setPlaying(false); }
+    else {
+      playMs = segs[i].start_ms + v.currentTime * 1000;
+      if (stopAtMs !== null && playMs >= stopAtMs) { setPlaying(false); draw(); requestAnimationFrame(frame); return; }
+      const next = segs[i + 1];
+      if (next && nextPath !== next.path && v.duration - v.currentTime < 4) {
+        nextPath = next.path;
+        S().src = fileUrl(next.path);
+        S().load();
+      }
+      // Окно просмотра едет за курсором воспроизведения.
+      const pv = msToV(playMs), w = view.b - view.a;
+      if (pv > view.b || pv < view.a) { view.a = Math.max(0, pv - w * 0.1); view.b = view.a + w; }
+      draw();
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- отрисовка таймлайна ----------
+const cv = $('tl'), cx = cv.getContext('2d');
+const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200, 86400];
+const pad2 = (n) => String(n).padStart(2, '0');
+const fmtClock = (ms, sec = true) => {
+  const d = new Date(ms);
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (sec ? ':' + pad2(d.getSeconds()) : '');
+};
+const fmtDate = (ms) => { const d = new Date(ms); return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1); };
+const fmtDur = (s) => {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return (h ? h + ':' + pad2(m) : m) + ':' + pad2(s % 60);
+};
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.clearRect(0, 0, W, H);
+  const span = Math.max(view.b - view.a, 0.001);
+  const X = (v) => ((v - view.a) / span) * W;
+  const top = 26, bot = H - 22;
+
+  cx.fillStyle = '#12141a';
+  cx.fillRect(0, top, W, bot - top);
+  cx.font = '11px "Segoe UI", sans-serif';
+  cx.textBaseline = 'middle';
+
+  const step = STEPS.find((s) => (s / span) * W >= 90) || STEPS[STEPS.length - 1];
+  let session = 0;
+  for (const s of segs) {
+    if (s.newSession) session++;
+    const x0 = X(s.v), x1 = X(s.v + s.dur);
+    if (x1 < 0 || x0 > W) continue;
+    cx.fillStyle = session % 2 ? '#34507f' : '#2c6a66';
+    cx.fillRect(x0, top, Math.max(1, x1 - x0 - 0.5), bot - top);
+    // Деления по реальному времени.
+    cx.fillStyle = '#8b91a1';
+    const tz = new Date(s.start_ms).getTimezoneOffset() * 60000;
+    let t = Math.ceil((s.start_ms - tz) / (step * 1000)) * step * 1000 + tz;
+    for (; t < s.end_ms; t += step * 1000) {
+      const x = X(s.v + (t - s.start_ms) / 1000);
+      if (x < -40 || x > W + 40) continue;
+      cx.fillRect(x, top - 5, 1, 5);
+      cx.textAlign = 'center';
+      cx.fillText(fmtClock(t, step < 60), x, 10);
+    }
+  }
+  // Границы сессий: между ними запись не велась.
+  for (const s of segs) {
+    if (!s.newSession) continue;
+    const x = X(s.v);
+    if (x < -160 || x > W) continue;
+    cx.fillStyle = '#e6e8ee';
+    cx.fillRect(x, top - 2, 2, bot - top + 4);
+    cx.textAlign = 'left';
+    cx.fillText(fmtDate(s.start_ms) + ' ' + fmtClock(s.start_ms, false), x + 5, H - 10);
+  }
+  // Отрезки, когда игра не была на переднем плане: затемнены.
+  cx.fillStyle = 'rgba(12, 13, 17, .68)';
+  for (const [a, b] of marks.inactive) {
+    if (!segs.length || b < segs[0].start_ms) continue;
+    const x0 = X(msToV(a)), x1 = X(msToV(b));
+    if (x1 < 0 || x0 > W || x1 - x0 < 0.5) continue;
+    cx.fillRect(x0, top, x1 - x0, bot - top);
+  }
+  // Метки, поставленные горячей клавишей.
+  cx.fillStyle = '#ff6b9d';
+  for (const m of marks.marks) {
+    if (!segs.length || m < segs[0].start_ms || m > segs[segs.length - 1].end_ms) continue;
+    const x = X(msToV(m));
+    if (x < -8 || x > W + 8) continue;
+    cx.beginPath(); cx.moveTo(x - 5, top - 9); cx.lineTo(x + 5, top - 9); cx.lineTo(x, top); cx.fill();
+    cx.fillRect(x - 0.5, top, 1, bot - top);
+  }
+  if (inMs !== null || outMs !== null) {
+    const a = inMs !== null ? X(msToV(inMs)) : null, b = outMs !== null ? X(msToV(outMs)) : null;
+    if (a !== null && b !== null) {
+      cx.fillStyle = 'rgba(255, 196, 64, .28)';
+      cx.fillRect(a, top, b - a, bot - top);
+    }
+    cx.fillStyle = '#ffc440';
+    if (a !== null) cx.fillRect(a - 1, top - 4, 2, bot - top + 8);
+    if (b !== null) cx.fillRect(b - 1, top - 4, 2, bot - top + 8);
+  }
+  if (playMs !== null && segs.length) {
+    const x = X(msToV(playMs));
+    cx.fillStyle = '#fff';
+    cx.fillRect(x - 1, top - 8, 2, bot - top + 12);
+  }
+
+  $('clock').textContent = playMs !== null && segs.length
+    ? fmtDate(playMs) + ' ' + fmtClock(playMs) + '  ·  всего ' + fmtDur(total) : '—';
+  const ok = inMs !== null && outMs !== null && outMs - inMs >= 500;
+  $('sel').textContent = ok ? 'клип ' + fmtDur((msToV(outMs) - msToV(inMs))) : '';
+  $('btnSave').disabled = !ok;
+}
+
+function clampView() {
+  const max = Math.max(total, 1);
+  let w = Math.min(Math.max(view.b - view.a, 2), max);
+  let a = Math.min(Math.max(view.a, 0), max - w);
+  view = { a, b: a + w };
+}
+
+// ---------- мышь и клавиатура ----------
+const xToV = (e) => {
+  const r = cv.getBoundingClientRect();
+  return view.a + ((e.clientX - r.left) / r.width) * (view.b - view.a);
+};
+let drag = null;
+cv.addEventListener('mousedown', (e) => {
+  if (!segs.length || e.button !== 0) return;
+  const v = Math.min(Math.max(xToV(e), 0), total);
+  stopAtMs = null;
+  if (e.shiftKey) { drag = { sel: v }; inMs = outMs = vToMs(v); }
+  else { drag = { seek: true }; seekMs(vToMs(v)); }
+  draw();
+});
+window.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  const v = Math.min(Math.max(xToV(e), 0), total);
+  if (drag.seek) seekMs(vToMs(v));
+  else { inMs = vToMs(Math.min(drag.sel, v)); outMs = vToMs(Math.max(drag.sel, v)); draw(); }
+});
+window.addEventListener('mouseup', () => { drag = null; });
+cv.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const w = view.b - view.a;
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    const d = ((e.deltaX || e.deltaY) / 600) * w;
+    view.a += d; view.b += d;
+  } else {
+    const p = xToV(e), k = e.deltaY > 0 ? 1.25 : 0.8;
+    view.a = p - (p - view.a) * k; view.b = p + (view.b - p) * k;
+  }
+  clampView(); draw();
+}, { passive: false });
+window.addEventListener('resize', draw);
+
+function setIn() { if (playMs === null) return; inMs = playMs; if (outMs !== null && outMs <= inMs) outMs = null; draw(); }
+function setOut() { if (playMs === null) return; outMs = playMs; if (inMs !== null && inMs >= outMs) inMs = null; draw(); }
+
+window.addEventListener('keydown', (e) => {
+  if ($('dlg').open || e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
+  else if (e.code === 'KeyI') setIn();
+  else if (e.code === 'KeyO') setOut();
+  else if (e.code === 'Comma') stepFrame(-1);
+  else if (e.code === 'Period') stepFrame(1);
+  else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    if (playMs === null) return;
+    stopAtMs = null;
+    const d = (e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 5);
+    seekMs(vToMs(Math.min(Math.max(msToV(playMs) + d, 0), total)));
+  }
+});
+
+$('btnPlay').onclick = () => setPlaying(!playing);
+$('btnIn').onclick = setIn;
+$('btnOut').onclick = setOut;
+$('btnClear').onclick = () => { inMs = outMs = null; draw(); };
+$('btnFit').onclick = () => { view = { a: 0, b: Math.max(total, 1) }; draw(); };
+$('vol').oninput = () => { for (const v of vids) v.volume = +$('vol').value; };
+$('btnPrev').onclick = () => stepFrame(-1);
+$('btnNext').onclick = () => stepFrame(1);
+$('speed').onchange = () => setSpeed(+$('speed').value);
+$('btnZoom').onclick = resetZoom;
+
+// Видео: колесо увеличивает вокруг курсора, перетаскивание двигает, клик ставит на паузу.
+let pan = null;
+$('stage').addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = $('stage').getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const nz = Math.min(8, Math.max(1, zoom.z * (e.deltaY > 0 ? 0.8 : 1.25)));
+  zoom.x = px - (px - zoom.x) * (nz / zoom.z);
+  zoom.y = py - (py - zoom.y) * (nz / zoom.z);
+  zoom.z = nz < 1.02 ? 1 : nz;
+  applyZoom();
+}, { passive: false });
+$('stage').addEventListener('mousedown', (e) => {
+  if (e.button === 0) pan = { x: e.clientX, y: e.clientY, ox: zoom.x, oy: zoom.y, moved: false };
+});
+window.addEventListener('mousemove', (e) => {
+  if (!pan) return;
+  if (Math.abs(e.clientX - pan.x) + Math.abs(e.clientY - pan.y) > 4) pan.moved = true;
+  if (pan.moved && zoom.z > 1) { zoom.x = pan.ox + e.clientX - pan.x; zoom.y = pan.oy + e.clientY - pan.y; applyZoom(); }
+});
+window.addEventListener('mouseup', () => {
+  if (pan && !pan.moved) setPlaying(!playing);
+  pan = null;
+});
+$('stage').addEventListener('dblclick', resetZoom);
+window.addEventListener('resize', applyZoom);
+
+// ---------- действия ----------
+let toastTimer = null;
+function toast(text, bad = false, path = null) {
+  const t = $('toast');
+  t.textContent = text;
+  t.className = 'show' + (bad ? ' bad' : '');
+  if (path) {
+    const b = document.createElement('button');
+    b.textContent = 'Показать в папке';
+    b.onclick = () => invoke('reveal', { path });
+    t.appendChild(b);
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ''; }, path ? 9000 : 4500);
+}
+
+$('btnSave').onclick = async () => {
+  $('btnSave').disabled = true;
+  try {
+    const path = await invoke('export_clip', { startMs: Math.round(inMs), endMs: Math.round(outMs) });
+    toast('Клип сохранён: ' + path.split('\\').pop(), false, path);
+  } catch (e) { toast('Не удалось сохранить клип: ' + e, true); }
+  draw();
+};
+
+$('btnNow').onclick = async () => {
+  $('btnNow').disabled = true;
+  try {
+    await invoke('split_now');
+    await new Promise((r) => setTimeout(r, 2500));
+    await refresh();
+    if (segs.length) { const end = segs[segs.length - 1].end_ms; seekMs(end - 15000); }
+  } catch (e) { toast('' + e, true); }
+  $('btnNow').disabled = false;
+};
+
+$('btnRec').onclick = () => invoke('set_manual', { on: !status.recording });
+$('btnGetFf').onclick = async () => {
+  $('btnGetFf').disabled = true;
+  toast('Скачиваю ffmpeg (около 100 МБ), это займёт минуту…');
+  try { await invoke('install_ffmpeg'); toast('ffmpeg установлен'); refresh(true); }
+  catch (e) { toast('Не удалось скачать ffmpeg: ' + e, true); }
+  $('btnGetFf').disabled = false;
+};
+$('btnUpdate').onclick = async () => {
+  $('btnUpdate').disabled = true;
+  toast('Скачиваю обновление, программа перезапустится сама…');
+  try { await invoke('install_update'); }
+  catch (e) { toast('Не удалось обновить: ' + e, true); $('btnUpdate').disabled = false; }
+};
+// Тихая проверка новой версии при открытии окна.
+async function checkUpdate() {
+  try {
+    const v = await invoke('check_update');
+    if (v) { $('btnUpdate').textContent = 'Обновить до ' + v; $('btnUpdate').style.display = ''; }
+  } catch (e) { /* нет сети или релизов ещё нет */ }
+}
+$('btnWhy').onclick = () => $('why').showModal();
+$('btnWhyClose').onclick = () => $('why').close();
+$('btnGetObs').onclick = async () => {
+  const how = await invoke('install_obs');
+  toast(how === 'winget'
+    ? 'Открылось окно установки OBS. Когда оно закончит, реплей найдёт OBS сам.'
+    : 'Открылась страница загрузки OBS. После установки реплей найдёт его сам.');
+};
+$('btnClips').onclick = async () => invoke('reveal', { path: (await invoke('get_config')).clips_dir });
+
+async function refresh(force = false) {
+  // Свёрнутое окно не опрашивает диск.
+  if (document.hidden && !force) return;
+  try {
+    applyList(await invoke('list_segments'));
+    marks = await invoke('get_marks');
+    draw();
+  } catch (e) { /* приложение ещё запускается */ }
+}
+
+function applyList(list) {
+  const sig = (l) => l.map((s) => s.path + s.size).join('|');
+  if (sig(list) !== sig(segs)) rebuild(list);
+}
+
+// ---------- мгновенный повтор ----------
+// handledGameMs — последний момент игры, который уже показан; holdFocusUntil не даёт
+// фокусу окна сбить повтор, только что вызванный горячей клавишей.
+let handledGameMs = 0, holdFocusUntil = 0, jumping = false;
+
+async function jumpTo(targetMs, waitFresh) {
+  if (jumping) return;
+  jumping = true;
+  const t0 = performance.now();
+  try {
+    // Ждём, пока закрытый OBS файл с нужным моментом появится в списке.
+    while (waitFresh && performance.now() - t0 < 4000) {
+      const list = await invoke('list_segments');
+      const last = list[list.length - 1];
+      if (last && last.start_ms + last.dur * 1000 >= targetMs - 400) { applyList(list); break; }
+      await sleep(120);
+    }
+    await refresh(true);
+    if (!segs.length) return;
+    const rewind = ((cfg && cfg.rewind_s) ?? 5) * 1000;
+    const end = Math.min(targetMs, segs[segs.length - 1].end_ms);
+    setPlaying(false);
+    seekMs(end - rewind);
+    const pv = msToV(end);
+    view = { a: pv - 50, b: pv + 10 };
+    clampView();
+    // Без отката остаёмся на последнем кадре игры, с откатом — проигрываем до него.
+    if (rewind >= 300) { setPlaying(true); stopAtMs = end - 50; }
+    window.lastJump = { target: targetMs, ms: Math.round(performance.now() - t0) };
+  } finally { jumping = false; }
+}
+
+async function onFocus() {
+  if (Date.now() < holdFocusUntil || jumping) return;
+  try {
+    const st = await invoke('get_status');
+    if (!st.last_game_ms || st.last_game_ms <= handledGameMs + 1500) return;
+    handledGameMs = st.last_game_ms;
+    if (st.recording) { try { await invoke('split_now'); } catch (e) { /* покажем то, что есть */ } }
+    await jumpTo(st.last_game_ms, st.recording);
+  } catch (e) { /* приложение ещё запускается */ }
+}
+
+async function onReplay() {
+  try {
+    const at = await invoke('take_replay');
+    if (!at) return;
+    handledGameMs = at;
+    holdFocusUntil = Date.now() + 60000;
+    const st = await invoke('get_status');
+    await jumpTo(at, st.recording);
+  } catch (e) { /* приложение ещё запускается */ }
+}
+
+window.addEventListener('focus', onFocus);
+if (T) T.event.listen('replay', onReplay);
+
+async function poll() {
+  if (document.hidden) return;
+  try {
+    status = await invoke('get_status');
+    $('dot').className = status.recording ? 'rec' : '';
+    $('state').textContent = status.recording ? 'Идёт запись: ' + (status.preset || '') : 'Ожидание';
+    $('fg').textContent = (status.obs ? '' : 'OBS выгружен, запустится вместе с игрой · ') + (status.fg_exe ? 'активно: ' + status.fg_exe : '');
+    $('err').textContent = status.error || '';
+    $('err').title = status.error || '';
+    $('btnRec').textContent = status.recording ? 'Остановить запись' : 'Записать вручную';
+    $('btnRec').classList.toggle('active', status.recording);
+    $('btnNow').style.display = status.recording ? '' : 'none';
+    $('btnGetObs').style.display = status.obs_installed ? 'none' : '';
+    $('btnGetFf').style.display = status.ffmpeg ? 'none' : '';
+    if (!status.obs_installed) $('fg').textContent = 'OBS Studio не найден: без него запись не работает';
+  } catch (e) { $('state').textContent = 'Нет связи с приложением'; }
+}
+
+// ---------- настройки ----------
+const SCALARS = ['cache_dir', 'clips_dir', 'max_cache_gb', 'max_cache_hours', 'start_delay_s', 'stop_delay_s', 'bitrate_kbps', 'fps',
+  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir'];
+const CHECKS = ['mute_mic', 'warm_window', 'replay_no_focus', 'replay_other_monitor'];
+
+function presetRow(p) {
+  const row = document.createElement('div');
+  row.className = 'preset';
+  row.innerHTML =
+    '<input type="checkbox" data-k="enabled" title="Включён">' +
+    '<input type="text" data-k="name" placeholder="Название">' +
+    '<input type="text" data-k="exe" placeholder="game.exe, другой.exe">' +
+    '<select data-k="source"><option value="display">Экран</option><option value="game">Захват игры</option></select>' +
+    '<select data-k="monitor"><option value="follow">Монитор активного окна</option><option value="fixed">Монитор №</option></select>' +
+    '<input type="number" data-k="fixed_monitor" min="1" step="1" title="Номер монитора">' +
+    '<button type="button" title="Удалить">✕</button>';
+  const f = (k) => row.querySelector('[data-k="' + k + '"]');
+  f('enabled').checked = p.enabled;
+  f('name').value = p.name;
+  f('exe').value = p.exe.join(', ');
+  f('source').value = p.source;
+  f('monitor').value = p.monitor;
+  f('fixed_monitor').value = p.fixed_monitor + 1;
+  row.querySelector('button').onclick = () => row.remove();
+  return row;
+}
+
+$('btnSettings').onclick = async () => {
+  cfg = await invoke('get_config');
+  const form = $('form');
+  for (const k of SCALARS) form.elements[k].value = cfg[k];
+  form.elements.friends.value = cfg.friends.join(', ');
+  for (const k of CHECKS) form.elements[k].checked = cfg[k];
+  $('presets').replaceChildren(...cfg.presets.map(presetRow));
+  $('dlg').showModal();
+};
+$('btnAddPreset').onclick = () => $('presets').appendChild(presetRow(
+  { enabled: true, name: '', exe: [], source: 'display', monitor: 'follow', fixed_monitor: 0 }));
+$('btnCancel').onclick = () => $('dlg').close();
+$('btnApply').onclick = async () => {
+  const form = $('form');
+  const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+  const next = { ...cfg };
+  for (const k of SCALARS) next[k] = form.elements[k].type === 'number' ? +form.elements[k].value : form.elements[k].value.trim();
+  next.friends = list(form.elements.friends.value);
+  for (const k of CHECKS) next[k] = form.elements[k].checked;
+  next.presets = [...$('presets').children].map((row) => {
+    const f = (k) => row.querySelector('[data-k="' + k + '"]');
+    return {
+      enabled: f('enabled').checked, name: f('name').value.trim() || 'Без названия',
+      exe: list(f('exe').value), source: f('source').value, monitor: f('monitor').value,
+      fixed_monitor: Math.max(0, (+f('fixed_monitor').value || 1) - 1),
+    };
+  });
+  try {
+    cfg = await invoke('set_config', { cfg: next });
+    $('dlg').close();
+    toast('Настройки сохранены');
+    refresh();
+  } catch (e) { toast('Не удалось сохранить настройки: ' + e, true); }
+};
+
+// ---------- запуск ----------
+draw();
+(async () => {
+  try { cfg = await invoke('get_config'); } catch (e) { /* возьмём значения по умолчанию */ }
+  await poll();
+  await refresh(true);
+  // Окно могло быть создано ради повтора: по клавише или сразу после ухода из игры.
+  await onReplay();
+  if (document.hasFocus()) await onFocus();
+  checkUpdate();
+})();
+setInterval(poll, 1000);
+setInterval(refresh, 5000);
+requestAnimationFrame(frame);
