@@ -628,65 +628,105 @@ async function poll() {
 }
 
 // ---------- настройки ----------
-const SCALARS = ['cache_dir', 'clips_dir', 'max_cache_gb', 'max_cache_hours', 'start_delay_s', 'stop_delay_s', 'bitrate_kbps', 'fps',
-  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir', 'encoder', 'skip_s'];
-const CHECKS = ['mute_mic', 'warm_window', 'replay_no_focus', 'replay_other_monitor', 'autostart'];
+// В окне только то, что человеку действительно нужно менять. Остальные значения лежат в
+// файле настроек и при сохранении не трогаются.
+const QUALITY = [[8000, 'Экономное · 3 ГБ/час'], [16000, 'Обычное · 6 ГБ/час'], [32000, 'Высокое · 12 ГБ/час']];
+const NUMBERS = ['rewind_s', 'skip_s', 'max_cache_gb', 'save_last_s'];
+const TEXTS = ['cache_dir', 'clips_dir', 'encoder', 'hotkey_replay', 'hotkey_save', 'hotkey_mark'];
+const field = (name) => $('form').elements[name];
+
+function fillSelect(sel, options, value) {
+  sel.replaceChildren(...options.map(([v, text]) => new Option(text, v)));
+  sel.value = String(value);
+}
 
 function presetRow(p) {
   const row = document.createElement('div');
-  row.className = 'preset';
-  row.innerHTML =
-    '<input type="checkbox" data-k="enabled" title="Включён">' +
+  row.className = 'game';
+  row.innerHTML = '<input type="checkbox" data-k="enabled" title="Записывать эту игру">' +
     '<input type="text" data-k="name" placeholder="Название">' +
-    '<input type="text" data-k="exe" placeholder="game.exe, другой.exe">' +
-    '<select data-k="source"><option value="display">Экран</option><option value="game">Захват игры</option></select>' +
-    '<select data-k="monitor"><option value="follow">Монитор активного окна</option><option value="fixed">Монитор №</option></select>' +
-    '<input type="number" data-k="fixed_monitor" min="1" step="1" title="Номер монитора">' +
+    '<input type="text" data-k="exe" placeholder="game.exe">' +
     '<button type="button" title="Удалить">✕</button>';
   const f = (k) => row.querySelector('[data-k="' + k + '"]');
   f('enabled').checked = p.enabled;
   f('name').value = p.name;
   f('exe').value = p.exe.join(', ');
-  f('source').value = p.source;
-  f('monitor').value = p.monitor;
-  f('fixed_monitor').value = p.fixed_monitor + 1;
+  row.preset = p; // источник и монитор остаются как были
   row.querySelector('button').onclick = () => row.remove();
   return row;
 }
 
+function showTab(name) {
+  for (const b of $('setNav').children) b.classList.toggle('on', b.dataset.tab === name);
+  for (const s of $('form').querySelectorAll('section')) s.hidden = s.dataset.tab !== name;
+}
+$('setNav').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
+
+// Кнопка "Обзор" открывает обычный выбор папки.
+for (const b of $('form').querySelectorAll('[data-browse]')) {
+  b.onclick = async () => {
+    const picked = await invoke('pick_folder', { start: field(b.dataset.browse).value });
+    if (picked) field(b.dataset.browse).value = picked;
+  };
+}
+
+// Горячая клавиша задаётся нажатием, как в OBS. Backspace или Delete очищает поле.
+for (const input of $('form').querySelectorAll('input.key')) {
+  input.addEventListener('keydown', (e) => {
+    if (e.code === 'Tab' || e.code === 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code === 'Backspace' || e.code === 'Delete') { input.value = ''; return; }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const key = e.code.startsWith('Key') ? e.code.slice(3) : e.code.startsWith('Digit') ? e.code.slice(5) : e.code;
+    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
+    // Одиночная буква или цифра без модификаторов мешала бы печатать где угодно.
+    if (!mods.length && !/^F\d+$/.test(key)) return;
+    input.value = [...mods, key].join('+');
+  });
+}
+
 $('btnSettings').onclick = async () => {
   cfg = await invoke('get_config');
-  const form = $('form');
-  for (const k of SCALARS) form.elements[k].value = cfg[k];
-  form.elements.friends.value = cfg.friends.join(', ');
-  for (const k of CHECKS) form.elements[k].checked = cfg[k];
+  for (const k of [...NUMBERS, ...TEXTS]) field(k).value = cfg[k];
+  field('autostart').checked = cfg.autostart;
+  field('mic').checked = !cfg.mute_mic;
+  const quality = QUALITY.some(([v]) => v === cfg.bitrate_kbps) ? QUALITY
+    : [...QUALITY, [cfg.bitrate_kbps, 'Своё · ' + cfg.bitrate_kbps + ' кбит/с']];
+  fillSelect(field('quality'), quality, cfg.bitrate_kbps);
+  const rates = [30, 60].includes(cfg.fps) ? [30, 60] : [30, 60, cfg.fps];
+  fillSelect(field('fps'), rates.map((v) => [v, String(v)]), cfg.fps);
   $('presets').replaceChildren(...cfg.presets.map(presetRow));
+  showTab('general');
+  // Пока открыты настройки, глобальные клавиши отключены, чтобы их можно было ввести заново.
+  invoke('pause_hotkeys', { on: true });
   $('dlg').showModal();
 };
-$('btnAddPreset').onclick = () => $('presets').appendChild(presetRow(
-  { enabled: true, name: '', exe: [], source: 'display', monitor: 'follow', fixed_monitor: 0 }));
+$('dlg').addEventListener('close', () => invoke('pause_hotkeys', { on: false }));
+$('btnAddPreset').onclick = () => {
+  const row = presetRow({ enabled: true, name: '', exe: [], source: 'display', monitor: 'follow', fixed_monitor: 0 });
+  $('presets').appendChild(row);
+  row.querySelector('[data-k="name"]').focus();
+};
 $('btnCancel').onclick = () => $('dlg').close();
 $('btnApply').onclick = async () => {
-  const form = $('form');
   const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
   const next = { ...cfg };
-  for (const k of SCALARS) next[k] = form.elements[k].type === 'number' ? +form.elements[k].value : form.elements[k].value.trim();
-  next.friends = list(form.elements.friends.value);
-  for (const k of CHECKS) next[k] = form.elements[k].checked;
+  for (const k of NUMBERS) next[k] = +field(k).value;
+  for (const k of TEXTS) next[k] = field(k).value.trim();
+  next.autostart = field('autostart').checked;
+  next.mute_mic = !field('mic').checked;
+  next.bitrate_kbps = +field('quality').value;
+  next.fps = +field('fps').value;
   next.presets = [...$('presets').children].map((row) => {
     const f = (k) => row.querySelector('[data-k="' + k + '"]');
-    return {
-      enabled: f('enabled').checked, name: f('name').value.trim() || 'Без названия',
-      exe: list(f('exe').value), source: f('source').value, monitor: f('monitor').value,
-      fixed_monitor: Math.max(0, (+f('fixed_monitor').value || 1) - 1),
-    };
-  });
+    return { ...row.preset, enabled: f('enabled').checked, name: f('name').value.trim() || 'Без названия', exe: list(f('exe').value) };
+  }).filter((p) => p.exe.length);
   try {
     cfg = await invoke('set_config', { cfg: next });
     showSkipStep();
     $('dlg').close();
-    toast('Настройки сохранены');
-    refresh();
+    refresh(true);
   } catch (e) { toast('Не удалось сохранить настройки: ' + e, true); }
 };
 

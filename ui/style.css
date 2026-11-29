@@ -98,3 +98,42 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 }
 #toast.show { display: flex; }
 #toast.bad { border-color: #a0453f; }
+
+/* ---------- окно настроек в стиле OBS ---------- */
+#dlg {
+  padding: 0; width: 740px; max-height: none; overflow: hidden;
+  background: #272a33; color: #fff; border: 1px solid #3c404d; border-radius: 6px;
+}
+#dlg .set { display: flex; height: 400px; }
+#setNav { width: 190px; flex: none; background: #1d1f26; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+#setNav button {
+  text-align: left; background: transparent; border: 0; border-radius: 4px;
+  padding: 9px 10px; color: #d2d4dc;
+}
+#setNav button:hover { background: #2f323d; }
+#setNav button.on { background: #284cb8; color: #fff; }
+#form { flex: 1; min-width: 0; padding: 18px 22px; overflow: auto; }
+#form section[hidden] { display: none; }
+#form .row { display: grid; grid-template-columns: 190px 1fr; align-items: center; gap: 14px; margin-bottom: 10px; }
+#form .row > span { text-align: right; color: #d2d4dc; }
+#dlg input[type=text], #dlg input[type=number], #dlg select {
+  width: 100%; background: #3c404d; color: #fff; border: 1px solid transparent;
+  border-radius: 4px; padding: 6px 8px; font: inherit; user-select: text;
+}
+#dlg input[type=number] { width: 110px; }
+#dlg input:focus, #dlg select:focus { outline: none; border-color: #476bd7; }
+#dlg input[type=checkbox] { width: 16px; height: 16px; justify-self: start; accent-color: #476bd7; }
+#dlg input.key { width: 190px; cursor: pointer; }
+#dlg .path { display: flex; gap: 6px; }
+#dlg button { background: #3c404d; border: 0; border-radius: 4px; color: #fff; }
+#dlg button:hover:not(:disabled) { background: #4f535e; }
+#dlg button.primary { background: #284cb8; }
+#dlg button.primary:hover { background: #476bd7; }
+#dlg .game { display: grid; grid-template-columns: 18px 1fr 1fr 30px; gap: 8px; align-items: center; margin-bottom: 6px; }
+#dlg .game.head { color: #9a9ca5; font-size: 12px; margin-bottom: 8px; }
+#dlg .game button { padding: 5px 0; }
+#dlg .actions { margin: 0; padding: 10px 14px; border-top: 1px solid #1d1f26; }
+#dlg .actions button { min-width: 84px; padding: 6px 12px; }
+#dlg #setNav button { background: transparent; }
+#dlg #setNav button:hover { background: #2f323d; }
+#dlg #setNav button.on { background: #284cb8; }

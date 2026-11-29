@@ -225,6 +225,26 @@ fn install_obs() -> String {
     }
 }
 
+/// Обычное окно выбора папки. Возвращает выбранный путь или ничего, если окно закрыли.
+#[tauri::command(async)]
+fn pick_folder(start: String) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new();
+    if std::path::Path::new(&start).is_dir() {
+        dialog = dialog.set_directory(&start);
+    }
+    dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Отключает глобальные клавиши на время, пока открыты настройки, и включает обратно.
+#[tauri::command]
+fn pause_hotkeys(handle: AppHandle, on: bool) {
+    if on {
+        let _ = handle.global_shortcut().unregister_all();
+    } else {
+        apply_hotkeys(&handle);
+    }
+}
+
 #[tauri::command]
 fn reveal(path: String) {
     let p = std::path::Path::new(&path);
@@ -473,6 +493,8 @@ fn main() {
             get_marks,
             take_replay,
             install_obs,
+            pick_folder,
+            pause_hotkeys,
             install_ffmpeg,
             check_update,
             install_update,

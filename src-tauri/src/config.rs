@@ -86,7 +86,7 @@ impl Default for Config {
             cache_dir: base.join("cache").to_string_lossy().into_owned(),
             clips_dir: base.join("clips").to_string_lossy().into_owned(),
             max_cache_gb: 50.0,
-            max_cache_hours: 12.0,
+            max_cache_hours: 48.0,
             start_delay_s: 5.0,
             stop_delay_s: 20.0,
             segment_minutes: 1,
@@ -171,6 +171,11 @@ pub fn normalize(mut c: Config) -> Config {
     c.fps = c.fps.clamp(15, 240);
     c.bitrate_kbps = c.bitrate_kbps.clamp(1000, 150_000);
     c.max_cache_gb = c.max_cache_gb.max(1.0);
+    // Прежнее значение по умолчанию (12 часов) в окне настроек больше не показывается,
+    // поэтому заменяется на новое: записи хранятся двое суток или до лимита по месту.
+    if c.max_cache_hours == 12.0 {
+        c.max_cache_hours = 48.0;
+    }
     c.max_cache_hours = c.max_cache_hours.max(0.1);
     c.obs_idle_close_min = c.obs_idle_close_min.max(0.0);
     c.rewind_s = c.rewind_s.clamp(0.0, 600.0);
