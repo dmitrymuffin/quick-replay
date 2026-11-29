@@ -354,7 +354,10 @@ function draw() {
   }
 
   const ok = inMs !== null && outMs !== null && outMs - inMs >= 500;
-  $('sel').textContent = ok ? 'клип ' + fmtDur((msToV(outMs) - msToV(inMs))) : '';
+  // Под таймлайном: подсказка, а когда отрезок выделен — его длительность.
+  $('hint').textContent = ok
+    ? 'Продолжительность клипа: ' + fmtDur(msToV(outMs) - msToV(inMs))
+    : 'Для клипа зажми Shift, для отмены Esc';
   $('btnSave').disabled = !ok;
 }
 
