@@ -167,7 +167,7 @@ function frame() {
       playMs = segs[i].start_ms + v.currentTime * 1000;
       if (stopAtMs !== null && playMs >= stopAtMs) { setPlaying(false); draw(); requestAnimationFrame(frame); return; }
       const next = segs[i + 1];
-      if (next && nextPath !== next.path && v.duration - v.currentTime < 4) {
+      if (next && nextPath !== next.path && v.duration - v.currentTime < 10) {
         nextPath = next.path;
         S().src = fileUrl(next.path);
         S().load();
@@ -234,14 +234,20 @@ function draw() {
     }
   }
   // Границы сессий: между ними запись не велась.
+  // Подпись ставится, только если она не наезжает на предыдущую.
+  let labelEnd = -Infinity, lineEnd = -Infinity;
   for (const s of segs) {
     if (!s.newSession) continue;
     const x = X(s.v);
     if (x < -160 || x > W) continue;
     cx.fillStyle = '#e6e8ee';
-    cx.fillRect(x, top - 2, 2, bot - top + 4);
-    cx.textAlign = 'left';
-    cx.fillText(fmtDate(s.start_ms) + ' ' + fmtClock(s.start_ms, false), x + 5, H - 10);
+    if (x - lineEnd >= 3) { cx.fillRect(x, top - 2, x - lineEnd > 12 ? 2 : 1, bot - top + 4); lineEnd = x; }
+    const text = fmtDate(s.start_ms) + ' ' + fmtClock(s.start_ms, false);
+    if (x + 5 >= labelEnd + 10) {
+      cx.textAlign = 'left';
+      cx.fillText(text, x + 5, H - 10);
+      labelEnd = x + 5 + cx.measureText(text).width;
+    }
   }
   // Отрезки, когда игра не была на переднем плане: затемнены.
   cx.fillStyle = 'rgba(12, 13, 17, .68)';

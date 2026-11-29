@@ -161,9 +161,20 @@ pub fn usable_encoders() -> Vec<&'static str> {
 }
 
 /// Кодировщик для записи: выбранный в настройках, если он доступен, иначе лучший из найденных.
-pub fn choose_encoder(preferred: &str) -> &'static str {
+/// Аппаратные кодировщики, которые на этой машине уже не успевали за игрой, пропускаются;
+/// если не успевали все, берётся первый, и для него включаются облегчённые настройки.
+pub fn choose_encoder(c: &crate::config::Config) -> &'static str {
     let list = usable_encoders();
-    list.iter().copied().find(|k| *k == preferred).unwrap_or(list[0])
+    if let Some(k) = list.iter().copied().find(|k| *k == c.encoder) {
+        return k;
+    }
+    let hardware: Vec<&'static str> = list.iter().copied().filter(|k| *k != "x264").collect();
+    hardware
+        .iter()
+        .copied()
+        .find(|k| !c.overloaded.iter().any(|o| o == k))
+        .or(hardware.first().copied())
+        .unwrap_or("x264")
 }
 
 /// Запоминает до перезапуска программы, что кодировщик не запустился в OBS.

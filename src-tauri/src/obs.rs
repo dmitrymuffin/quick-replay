@@ -300,21 +300,25 @@ fn strings(v: &Value) -> Vec<String> {
 /// Везде H.264 с ключевым кадром раз в секунду: это нужно для точной вырезки клипов.
 fn encoder_spec(kind: &str, c: &Config) -> (&'static str, String) {
     let (b, max) = (c.bitrate_kbps, c.bitrate_kbps * 2);
+    // Кодировщик уже не успевал за игрой, а заменить его нечем: самые лёгкие настройки.
+    let light = c.overloaded.iter().any(|o| o == kind);
     let (id, settings) = match kind {
         "nvenc" => (
             "obs_nvenc_h264_tex",
             json!({ "rate_control": "VBR", "bitrate": b, "max_bitrate": max, "keyint_sec": 1,
-                    "preset": "p5", "profile": "high", "bf": 2 }),
+                    "preset": if light { "p1" } else { "p5" }, "profile": "high",
+                    "bf": if light { 0 } else { 2 }, "psycho_aq": !light, "lookahead": false }),
         ),
         "amf" => (
             "h264_texture_amf",
             json!({ "rate_control": "VBR", "bitrate": b, "keyint_sec": 1,
-                    "preset": "balanced", "profile": "high", "bf": 2 }),
+                    "preset": if light { "speed" } else { "balanced" }, "profile": "high",
+                    "bf": if light { 0 } else { 2 } }),
         ),
         "qsv" => (
             "obs_qsv11_v2",
             json!({ "rate_control": "VBR", "bitrate": b, "max_bitrate": max, "keyint_sec": 1,
-                    "target_usage": "TU4", "profile": "high" }),
+                    "target_usage": if light { "TU7" } else { "TU4" }, "profile": "high" }),
         ),
         _ => (
             "obs_x264",

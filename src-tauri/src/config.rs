@@ -51,6 +51,8 @@ pub struct Config {
     pub autostart: bool,
     /// Кодировщик, которым уже удалось записать на этой машине. Заполняет сама программа.
     pub verified_encoder: String,
+    /// Кодировщики, которые на этой машине не успевали за игрой. Заполняет сама программа.
+    pub overloaded: Vec<String>,
     /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
     pub rewind_s: f64,
     /// Держать окно в памяти, пока идёт запись, чтобы повтор открывался мгновенно.
@@ -94,6 +96,7 @@ impl Default for Config {
             encoder: "auto".into(),
             autostart: true,
             verified_encoder: String::new(),
+            overloaded: vec![],
             rewind_s: 5.0,
             warm_window: true,
             hotkey_replay: "Ctrl+Shift+R".into(),

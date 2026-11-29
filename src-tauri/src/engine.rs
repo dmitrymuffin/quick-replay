@@ -95,6 +95,14 @@ struct Engine {
     /// С какого момента наш OBS висит на диалоге и когда это проверялось.
     stuck_since: Option<Instant>,
     last_stuck_check: Option<Instant>,
+    /// Остановка записи запрошена, OBS ещё дописывает файл.
+    stopping: Option<Instant>,
+    last_poll: Option<Instant>,
+    last_reconcile: Option<Instant>,
+    /// Счётчики кадров OBS с прошлого замера: (выброшено, всего).
+    stats: Option<(u64, u64)>,
+    last_stats: Option<Instant>,
+    overload_hits: u8,
     last_scan: Option<Instant>,
     obs: Option<Obs>,
     setup_ok: bool,
@@ -169,7 +177,7 @@ impl Engine {
                     // можно править, не боясь, что он их перезапишет.
                     obs::clear_sentinel();
                     let _ = obs::enable_websocket();
-                    obs::patch_profile_encoder(crate::tools::choose_encoder(&self.encoder_pref), &self.cfg_snapshot);
+                    obs::patch_profile_encoder(crate::tools::choose_encoder(&self.cfg_snapshot), &self.cfg_snapshot);
                     let bin = dir.join("bin").join("64bit");
                     let _ = Command::new(bin.join("obs64.exe"))
                         .current_dir(&bin)
@@ -187,6 +195,7 @@ impl Engine {
     /// запись не идёт, пользователь не работает в OBS, попытки не исчерпаны.
     fn should_verify(&self) -> bool {
         !self.recording
+            && self.stopping.is_none()
             && self.obs_dir.is_some()
             && self.active_since.is_none()
             && self.manual_pending.is_none()
@@ -247,7 +256,7 @@ impl Engine {
                     return Err(anyhow!("{msg}"));
                 }
             }
-            self.encoder = crate::tools::choose_encoder(&c.encoder);
+            self.encoder = crate::tools::choose_encoder(c);
             match obs::setup(self.obs.as_mut().unwrap(), c, self.encoder) {
                 Ok(()) => {
                     self.setup_ok = true;
@@ -259,7 +268,7 @@ impl Engine {
                     let failed = self.encoder;
                     crate::tools::mark_encoder_failed(failed);
                     self.kill_our_obs();
-                    obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+                    obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     return Err(anyhow!("кодировщик {failed} не запустился ({e}), пробую следующий"));
                 }
                 Err(e) => {
@@ -272,6 +281,13 @@ impl Engine {
     }
 
     fn start(&mut self, c: &Config, name: &str, t: &Target) -> Result<()> {
+        // Прошлая запись ещё дописывается: новую начинать рано.
+        if self.stopping.is_some() {
+            self.last_poll = None;
+            if self.poll_stopping() {
+                return Err(anyhow!("OBS ещё дописывает прошлую запись"));
+            }
+        }
         self.ensure_setup(c, true)?;
         let o = self.obs.as_mut().unwrap();
         apply_target(o, t)?;
@@ -283,15 +299,23 @@ impl Engine {
         }
         // OBS подтверждает команду сразу, а кодировщик может не запуститься чуть позже.
         // Тогда этот кодировщик исключается, и следующая попытка возьмёт другой.
-        std::thread::sleep(Duration::from_millis(900));
-        if !o.recording().unwrap_or(true) {
+        let asked = Instant::now();
+        let mut active = false;
+        while asked.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(300));
+            if o.recording().unwrap_or(true) {
+                active = true;
+                break;
+            }
+        }
+        if !active {
             let failed = self.encoder;
             crate::tools::mark_encoder_failed(failed);
             self.setup_ok = false;
             if self.we_launched {
                 // OBS, запущенный нами в трее, показывает о сбое невидимый диалог: перезапускаем его.
                 self.kill_our_obs();
-                obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+                obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
             } else {
                 let _ = obs::idle(o);
             }
@@ -303,22 +327,24 @@ impl Engine {
         self.target = Some(t.clone());
         self.cand = None;
         self.inactive_since = None;
+        self.stats = None;
+        self.overload_hits = 0;
         Ok(())
     }
 
+    /// Просит OBS остановить запись. Остановка идёт не мгновенно: OBS дописывает кадры,
+    /// которые ещё в кодировщике, и под нагрузкой это занимает до минуты. Пока она не
+    /// закончится, новая запись не начинается (см. poll_stopping).
     fn stop(&mut self) {
         if let Some(o) = self.obs.as_mut() {
-            if let Err(e) = o.call("StopRecord", json!({})) {
-                self.error = Some(e.to_string());
+            match o.call("StopRecord", json!({})) {
+                Ok(_) => crate::tools::log("остановка записи запрошена"),
+                Err(e) => {
+                    crate::tools::log(&format!("остановка записи: OBS ответил ошибкой: {e}"));
+                    self.error = Some(e.to_string());
+                }
             }
-            crate::tools::log("запись остановлена");
-            std::thread::sleep(Duration::from_millis(400));
-            let _ = obs::idle(o);
-            // Окно OBS открыто, значит им пользуются: сразу возвращаем профиль пользователя.
-            if win::has_visible_window("obs64.exe") {
-                let _ = obs::restore_user(o);
-                self.setup_ok = false;
-            }
+            self.stopping = Some(Instant::now());
         }
         self.close_inactive(now_ms());
         self.recording = false;
@@ -328,6 +354,98 @@ impl Engine {
         self.cand = None;
         self.active_since = None;
         self.inactive_since = None;
+    }
+
+    /// Ждёт, пока OBS действительно закончит запись. Возвращает true, пока остановка идёт.
+    fn poll_stopping(&mut self) -> bool {
+        let Some(since) = self.stopping else { return false };
+        if self.last_poll.map(|t| t.elapsed() < Duration::from_millis(400)).unwrap_or(false) {
+            return true;
+        }
+        self.last_poll = Some(Instant::now());
+        let active = match self.obs.as_mut() {
+            Some(o) if !o.broken => o.recording().unwrap_or(false),
+            _ => false,
+        };
+        if active && since.elapsed() < Duration::from_secs(180) {
+            return true;
+        }
+        if active {
+            // OBS не смог остановиться за три минуты: такой процесс уже не спасти.
+            crate::tools::log("OBS не остановил запись за 3 минуты");
+            if self.we_launched {
+                self.kill_our_obs();
+            }
+        } else {
+            crate::tools::log(&format!("запись остановлена (OBS дописывал {:.1} с)", since.elapsed().as_secs_f64()));
+            if let Some(o) = self.obs.as_mut() {
+                if !o.broken {
+                    let _ = obs::idle(o);
+                    // Окно OBS открыто, значит им пользуются: возвращаем профиль пользователя.
+                    if win::has_visible_window("obs64.exe") {
+                        let _ = obs::restore_user(o);
+                        self.setup_ok = false;
+                    }
+                }
+            }
+        }
+        self.stopping = None;
+        false
+    }
+
+    /// Раз в 5 секунд сверяет своё представление с OBS: если в нашем профиле идёт запись,
+    /// о которой движок не знает (команда остановки потерялась), берёт её под управление.
+    fn reconcile(&mut self) {
+        if self.recording || !self.setup_ok {
+            return;
+        }
+        if self.last_reconcile.map(|t| t.elapsed() < Duration::from_secs(5)).unwrap_or(false) {
+            return;
+        }
+        self.last_reconcile = Some(Instant::now());
+        if let Some(o) = self.obs.as_mut() {
+            if !o.broken && obs::is_ours(o) && o.recording().unwrap_or(false) {
+                crate::tools::log("в OBS идёт запись, о которой движок не знал: взята под управление");
+                self.recording = true;
+                self.preset = Some("Запись".into());
+                self.inactive_since = None;
+                self.stats = None;
+                self.overload_hits = 0;
+            }
+        }
+    }
+
+    /// Раз в 10 секунд смотрит, сколько кадров OBS выбросил из-за того, что кодировщик не
+    /// успевает. Два окна подряд с потерями больше 5% означают перегрузку: возвращает true.
+    fn encoder_overloaded(&mut self) -> bool {
+        if !self.recording {
+            return false;
+        }
+        if self.last_stats.map(|t| t.elapsed() < Duration::from_secs(10)).unwrap_or(false) {
+            return false;
+        }
+        self.last_stats = Some(Instant::now());
+        let Some(o) = self.obs.as_mut() else { return false };
+        let Ok(v) = o.call("GetStats", json!({})) else { return false };
+        let skipped = v["outputSkippedFrames"].as_u64().unwrap_or(0);
+        let total = v["outputTotalFrames"].as_u64().unwrap_or(0);
+        if let Some((s0, t0)) = self.stats.replace((skipped, total)) {
+            let (ds, dt) = (skipped.saturating_sub(s0), total.saturating_sub(t0));
+            if dt > 100 && ds as f64 / dt as f64 > 0.05 {
+                self.overload_hits += 1;
+                crate::tools::log(&format!(
+                    "кодировщик {} не успевает: потеряно {ds} из {dt} кадров за 10 с",
+                    self.encoder
+                ));
+            } else {
+                self.overload_hits = 0;
+            }
+        }
+        if self.overload_hits >= 2 {
+            self.overload_hits = 0;
+            return true;
+        }
+        false
     }
 
     fn close_inactive(&mut self, end: i64) {
@@ -363,6 +481,10 @@ impl Engine {
     fn tick(&mut self, c: &Config) {
         let now = Instant::now();
         let fg = win::foreground().unwrap_or_default();
+        if self.poll_stopping() {
+            return;
+        }
+        self.reconcile();
 
         let matched = c
             .presets
@@ -386,11 +508,11 @@ impl Engine {
                     let since = *self.stuck_since.get_or_insert(now);
                     if now - since > Duration::from_secs(10) {
                         self.stuck_since = None;
-                        let failed = crate::tools::choose_encoder(&c.encoder);
+                        let failed = crate::tools::choose_encoder(c);
                         self.encoder = failed;
                         crate::tools::mark_encoder_failed(failed);
                         self.kill_our_obs();
-                        obs::patch_profile_encoder(crate::tools::choose_encoder(&c.encoder), c);
+                        obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     }
                 } else {
                     self.stuck_since = None;
@@ -400,10 +522,7 @@ impl Engine {
             self.stuck_since = None;
         }
         crate::tools::set_obs_dir(self.obs_dir.clone());
-        if self.encoder_pref != c.encoder || self.cfg_snapshot.bitrate_kbps != c.bitrate_kbps {
-            self.encoder_pref = c.encoder.clone();
-            self.cfg_snapshot = c.clone();
-        }
+        self.cfg_snapshot = c.clone();
         if self.recording {
             if let Err(e) = self.ensure_obs(false) {
                 self.error = Some(e.to_string());
@@ -570,6 +689,12 @@ pub fn run(
         verify_after: None,
         stuck_since: None,
         last_stuck_check: None,
+        stopping: None,
+        last_poll: None,
+        last_reconcile: None,
+        stats: None,
+        last_stats: None,
+        overload_hits: 0,
         last_scan: None,
         obs: None,
         setup_ok: false,
@@ -626,9 +751,25 @@ pub fn run(
         }
         e.tick(&c);
 
+        // Кодировщик не успевает за игрой: запоминаем это и перезапускаем запись на другом
+        // кодировщике (или на облегчённых настройках, если заменить нечем).
+        if e.encoder_overloaded() {
+            let kind = e.encoder.to_string();
+            let mut g = cfg.lock().unwrap();
+            if !g.overloaded.contains(&kind) {
+                g.overloaded.push(kind.clone());
+                let _ = crate::config::save(&g);
+                let next = crate::tools::choose_encoder(&g);
+                crate::tools::log(&format!("кодировщик {kind} перегружен, запись перезапускается на {next}"));
+                drop(g);
+                e.setup_ok = false;
+                e.stop();
+            }
+        }
+
         // Кодировщик проверяется заранее, а не в момент, когда началась игра: один раз
         // делается секундная пробная запись. Удачная обычная запись тоже считается проверкой.
-        let chosen = crate::tools::choose_encoder(&c.encoder);
+        let chosen = crate::tools::choose_encoder(&c);
         if c.verified_encoder != chosen {
             let verified = if e.recording && e.encoder == chosen {
                 true
@@ -651,7 +792,7 @@ pub fn run(
             s.fg_exe = win::foreground().map(|f| f.exe).unwrap_or_default();
             s.obs = e.obs.is_some();
             s.obs_installed = e.obs_dir.is_some();
-            s.encoder = crate::tools::choose_encoder(&c.encoder).to_string();
+            s.encoder = crate::tools::choose_encoder(&c).to_string();
             s.error = e.error.clone();
         }
         std::thread::sleep(Duration::from_millis(250));
