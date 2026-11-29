@@ -71,6 +71,24 @@ function vToMs(v) {
 
 // ---------- плеер: два видео для перехода между сегментами без паузы ----------
 const vids = [$('va'), $('vb')];
+
+// Окно собрано на браузерном движке. Его стандартные меню, панель управления видео и
+// горячие клавиши (обновить, печать, сохранить, масштаб страницы) здесь не нужны.
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+for (const v of vids) {
+  v.controls = false;
+  v.disablePictureInPicture = true;
+  v.disableRemotePlayback = true;
+  v.setAttribute('controlslist', 'nodownload nofullscreen noremoteplayback noplaybackrate');
+}
+window.addEventListener('keydown', (e) => {
+  const k = e.code;
+  const browserKey = k === 'F5' || k === 'F7' || k === 'F3' || k === 'F12'
+    || (e.ctrlKey && ['KeyR', 'KeyP', 'KeyS', 'KeyF', 'KeyG', 'KeyU', 'KeyJ', 'KeyH', 'Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract'].includes(k))
+    || (e.altKey && (k === 'ArrowLeft' || k === 'ArrowRight'));
+  if (browserKey) e.preventDefault();
+}, true);
+window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false, capture: true });
 let act = 0, curPath = null, nextPath = null, playing = false, pendingSeek = null;
 const A = () => vids[act], S = () => vids[1 - act];
 const segByPath = (p) => segs.findIndex((s) => s.path === p);
@@ -487,7 +505,6 @@ $('btnNow').onclick = async () => {
   $('btnNow').disabled = false;
 };
 
-$('btnRec').onclick = () => invoke('set_manual', { on: !status.recording });
 $('btnGetFf').onclick = async () => {
   $('btnGetFf').disabled = true;
   toast('Скачиваю ffmpeg (около 100 МБ), это займёт минуту…');
@@ -601,8 +618,6 @@ async function poll() {
     }
     $('err').textContent = status.error || '';
     $('err').title = status.error || '';
-    $('btnRec').textContent = status.recording ? 'Остановить запись' : 'Записать вручную';
-    $('btnRec').classList.toggle('active', status.recording);
     $('btnNow').style.display = status.recording ? '' : 'none';
     $('btnGetObs').style.display = status.obs_installed ? 'none' : '';
     $('btnGetFf').style.display = status.ffmpeg ? 'none' : '';

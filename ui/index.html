@@ -11,7 +11,6 @@
     <span id="state">Запуск…</span>
     <span class="grow"></span>
     <span id="err"></span>
-    <button id="btnRec" title="Записывать экран прямо сейчас, без привязки к игре. Повторное нажатие останавливает запись">Записать вручную</button>
     <button id="btnNow" title="Закрыть текущий файл записи и показать последние секунды">До текущего момента</button>
     <button id="btnGetObs" class="primary" style="display:none" title="Реплей записывает экран через OBS Studio">Установить OBS</button>
     <button id="btnGetFf" class="primary" style="display:none" title="ffmpeg нужен для таймлайна и вырезки клипов">Скачать ffmpeg</button>
@@ -21,8 +20,8 @@
   </header>
 
   <main id="stage">
-    <video id="va" class="on" preload="auto"></video>
-    <video id="vb" preload="auto"></video>
+    <video id="va" class="on" preload="auto" disablepictureinpicture></video>
+    <video id="vb" preload="auto" disablepictureinpicture></video>
     <div id="empty">Записей пока нет. Запись начнётся сама, когда игра из пресета окажется на переднем плане.</div>
   </main>
 
