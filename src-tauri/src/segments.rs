@@ -25,6 +25,28 @@ pub struct Segment {
 /// Длительности уже измеренных файлов: путь -> (размер, секунды).
 pub type ProbeCache = Mutex<HashMap<String, (u64, f64)>>;
 
+fn probe_cache_path() -> PathBuf {
+    crate::config::path().with_file_name("durations.json")
+}
+
+/// Длительности, измеренные в прошлые запуски.
+pub fn load_probe_cache() -> HashMap<String, (u64, f64)> {
+    std::fs::read_to_string(probe_cache_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Сохраняет длительности существующих сегментов; записи об удалённых файлах отбрасываются.
+pub fn save_probe_cache(cache: &ProbeCache, existing: &[Segment]) {
+    let mut c = cache.lock().unwrap();
+    if c.len() > existing.len() + 50 {
+        let alive: std::collections::HashSet<&str> = existing.iter().map(|s| s.path.as_str()).collect();
+        c.retain(|k, _| alive.contains(k.as_str()));
+    }
+    let _ = std::fs::write(probe_cache_path(), serde_json::to_string(&*c).unwrap_or_default());
+}
+
 struct Entry {
     path: PathBuf,
     size: u64,

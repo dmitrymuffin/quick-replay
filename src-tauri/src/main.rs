@@ -46,7 +46,13 @@ impl AppState {
     fn segments(&self) -> Vec<Segment> {
         let dir = self.cfg.lock().unwrap().cache_dir.clone();
         let recording = self.status.lock().unwrap().recording;
-        segments::list(&dir, &self.probe, recording)
+        let known = self.probe.lock().unwrap().len();
+        let list = segments::list(&dir, &self.probe, recording);
+        // Измеренные длительности сохраняются, чтобы после перезапуска таймлайн строился сразу.
+        if self.probe.lock().unwrap().len() != known {
+            segments::save_probe_cache(&self.probe, &list);
+        }
+        list
     }
     /// Просит OBS закрыть текущий файл записи и ждёт ответа.
     fn split(&self) -> Result<(), String> {
@@ -69,6 +75,8 @@ fn load_marks() -> Vec<i64> {
 
 #[derive(Serialize)]
 struct Marks {
+    /// Сеансы записи: начало, конец, название игры.
+    sessions: Vec<(i64, i64, String)>,
     inactive: Vec<(i64, i64)>,
     marks: Vec<i64>,
 }
@@ -172,7 +180,11 @@ fn get_marks(app: State<AppState>) -> Marks {
     if let Some(start) = a.open {
         inactive.push((start, now_ms()));
     }
-    Marks { inactive, marks: app.marks.lock().unwrap().clone() }
+    let mut sessions = a.sessions.clone();
+    if let Some((start, name)) = &a.open_session {
+        sessions.push((*start, now_ms(), name.clone()));
+    }
+    Marks { sessions, inactive, marks: app.marks.lock().unwrap().clone() }
 }
 
 /// Отдаёт окну момент повтора, запрошенный горячей клавишей.
@@ -436,7 +448,7 @@ fn main() {
             status,
             activity,
             tx: Mutex::new(tx),
-            probe: Mutex::new(HashMap::new()),
+            probe: Mutex::new(segments::load_probe_cache()),
             marks: Mutex::new(load_marks()),
             pending_replay: Mutex::new(None),
             hotkeys: Mutex::new(vec![]),

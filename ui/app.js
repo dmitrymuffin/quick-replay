@@ -154,7 +154,8 @@ function applyZoom() {
   zoom.y = Math.min(0, Math.max(H - H * zoom.z, zoom.y));
   for (const v of vids) v.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})`;
   st.classList.toggle('zoomed', zoom.z > 1);
-  $('btnZoom').textContent = (Math.round(zoom.z * 10) / 10) + '×';
+  $('btnZoom').textContent = 'Увеличение ' + String(Math.round(zoom.z * 10) / 10).replace('.', ',') + '× ✕';
+  $('btnZoom').style.display = zoom.z > 1 ? '' : 'none';
 }
 function resetZoom() { zoom = { z: 1, x: 0, y: 0 }; applyZoom(); }
 
@@ -196,6 +197,32 @@ const fmtDur = (s) => {
   return (h ? h + ':' + pad2(m) : m) + ':' + pad2(s % 60);
 };
 
+// Цвет игры на таймлайне: по порядку пресетов в настройках, остальные названия — следом.
+const PALETTE = ['#3f7fd9', '#2f9e8f', '#c7803a', '#9a62d6', '#d05a7a', '#6b9e3a', '#c9b23a', '#5aa0c8'];
+const UNKNOWN_COLOR = '#3a4660';
+const extraNames = [];
+function colorFor(name) {
+  if (!name) return UNKNOWN_COLOR;
+  const presets = cfg ? cfg.presets.map((p) => p.name) : [];
+  let i = presets.indexOf(name);
+  if (i < 0) {
+    if (!extraNames.includes(name)) extraNames.push(name);
+    i = presets.length + extraNames.indexOf(name);
+  }
+  return PALETTE[i % PALETTE.length];
+}
+// Подписывает каждый сегмент названием игры, которая в это время писалась.
+function tagGames() {
+  const list = marks.sessions || [];
+  let k = 0;
+  for (const s of segs) {
+    const mid = s.start_ms + (s.end_ms - s.start_ms) / 2;
+    while (k < list.length && list[k][1] < mid) k++;
+    s.game = k < list.length && list[k][0] - 1500 <= mid ? list[k][2] : null;
+  }
+}
+const dayKey = (ms) => { const d = new Date(ms); return d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate(); };
+
 function draw() {
   const dpr = window.devicePixelRatio || 1;
   const W = cv.clientWidth, H = cv.clientHeight;
@@ -214,13 +241,16 @@ function draw() {
   cx.textBaseline = 'middle';
 
   const step = STEPS.find((s) => (s / span) * W >= 90) || STEPS[STEPS.length - 1];
-  let session = 0;
+  const shown = [];
+  let tickEnd = -Infinity;
   for (const s of segs) {
-    if (s.newSession) session++;
     const x0 = X(s.v), x1 = X(s.v + s.dur);
     if (x1 < 0 || x0 > W) continue;
-    cx.fillStyle = session % 2 ? '#34507f' : '#2c6a66';
-    cx.fillRect(x0, top, Math.max(1, x1 - x0 - 0.5), bot - top);
+    if (s.game && !shown.includes(s.game)) shown.push(s.game);
+    cx.fillStyle = colorFor(s.game);
+    // Внутри одной записи сегменты идут вплотную, между записями остаётся тёмный зазор.
+    const gap = s.newSession ? 2 : 0;
+    cx.fillRect(x0 + gap, top, Math.max(1, x1 - x0 - gap + 0.5), bot - top);
     // Деления по реальному времени.
     cx.fillStyle = '#8b91a1';
     const tz = new Date(s.start_ms).getTimezoneOffset() * 60000;
@@ -229,25 +259,48 @@ function draw() {
       const x = X(s.v + (t - s.start_ms) / 1000);
       if (x < -40 || x > W + 40) continue;
       cx.fillRect(x, top - 5, 1, 5);
-      cx.textAlign = 'center';
-      cx.fillText(fmtClock(t, step < 60), x, 10);
+      // Подпись времени пропускается, если наезжает на предыдущую.
+      const label = fmtClock(t, step < 60), half = cx.measureText(label).width / 2;
+      if (x - half >= tickEnd + 8) {
+        cx.textAlign = 'center';
+        cx.fillText(label, x, 10);
+        tickEnd = x + half;
+      }
     }
   }
-  // Границы сессий: между ними запись не велась.
-  // Подпись ставится, только если она не наезжает на предыдущую.
-  let labelEnd = -Infinity, lineEnd = -Infinity;
-  for (const s of segs) {
-    if (!s.newSession) continue;
-    const x = X(s.v);
-    if (x < -160 || x > W) continue;
-    cx.fillStyle = '#e6e8ee';
-    if (x - lineEnd >= 3) { cx.fillRect(x, top - 2, x - lineEnd > 12 ? 2 : 1, bot - top + 4); lineEnd = x; }
-    const text = fmtDate(s.start_ms) + ' ' + fmtClock(s.start_ms, false);
-    if (x + 5 >= labelEnd + 10) {
-      cx.textAlign = 'left';
-      cx.fillText(text, x + 5, H - 10);
-      labelEnd = x + 5 + cx.measureText(text).width;
+  // Легенда: какие игры видны на таймлайне.
+  let rx = W - 6;
+  cx.textAlign = 'right';
+  for (const name of shown.slice().reverse()) {
+    cx.fillStyle = '#c4c8d2';
+    cx.fillText(name, rx, H - 10);
+    rx -= cx.measureText(name).width + 6;
+    cx.fillStyle = colorFor(name);
+    cx.fillRect(rx - 9, H - 15, 9, 9);
+    rx -= 9 + 14;
+  }
+  const legendLeft = shown.length ? rx : W;
+  // Рамка вокруг каждого дня и его дата.
+  cx.strokeStyle = '#e6e8ee';
+  cx.lineWidth = 1;
+  let labelEnd = -Infinity;
+  for (let i = 0; i < segs.length;) {
+    const day = dayKey(segs[i].start_ms);
+    let j = i;
+    while (j + 1 < segs.length && dayKey(segs[j + 1].start_ms) === day) j++;
+    const x0 = X(segs[i].v), x1 = X(segs[j].v + segs[j].dur);
+    if (x1 > 0 && x0 < W) {
+      cx.strokeRect(Math.round(x0) + 1.5, top - 1.5, Math.max(2, Math.round(x1 - x0) - 3), bot - top + 3);
+      const lx = Math.max(x0, 0) + 5;
+      const text = fmtDate(segs[i].start_ms);
+      if (lx >= labelEnd + 10 && x1 - lx > 30 && lx + cx.measureText(text).width < legendLeft - 8) {
+        cx.fillStyle = '#e6e8ee';
+        cx.textAlign = 'left';
+        cx.fillText(text, lx, H - 10);
+        labelEnd = lx + cx.measureText(text).width;
+      }
     }
+    i = j + 1;
   }
   // Отрезки, когда игра не была на переднем плане: затемнены.
   cx.fillStyle = 'rgba(12, 13, 17, .68)';
@@ -282,8 +335,6 @@ function draw() {
     cx.fillRect(x - 1, top - 8, 2, bot - top + 12);
   }
 
-  $('clock').textContent = playMs !== null && segs.length
-    ? fmtDate(playMs) + ' ' + fmtClock(playMs) + '  ·  всего ' + fmtDur(total) : '—';
   const ok = inMs !== null && outMs !== null && outMs - inMs >= 500;
   $('sel').textContent = ok ? 'клип ' + fmtDur((msToV(outMs) - msToV(inMs))) : '';
   $('btnSave').disabled = !ok;
@@ -335,24 +386,37 @@ function setIn() { if (playMs === null) return; inMs = playMs; if (outMs !== nul
 function setOut() { if (playMs === null) return; outMs = playMs; if (inMs !== null && inMs >= outMs) inMs = null; draw(); }
 
 window.addEventListener('keydown', (e) => {
-  if ($('dlg').open || e.target.tagName === 'INPUT') return;
+  if ($('dlg').open || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
   if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
   else if (e.code === 'KeyI') setIn();
   else if (e.code === 'KeyO') setOut();
   else if (e.code === 'Comma') stepFrame(-1);
   else if (e.code === 'Period') stepFrame(1);
+  else if (e.code === 'Escape') { inMs = outMs = null; draw(); }
   else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
-    if (playMs === null) return;
-    stopAtMs = null;
-    const d = (e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 5);
-    seekMs(vToMs(Math.min(Math.max(msToV(playMs) + d, 0), total)));
+    e.preventDefault();
+    skip((e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : skipStep()));
   }
 });
 
 $('btnPlay').onclick = () => setPlaying(!playing);
-$('btnIn').onclick = setIn;
-$('btnOut').onclick = setOut;
-$('btnClear').onclick = () => { inMs = outMs = null; draw(); };
+// Перемотка на заданное число секунд записи.
+const skipStep = () => (cfg && cfg.skip_s) || 5;
+function skip(seconds) {
+  if (playMs === null) return;
+  stopAtMs = null;
+  seekMs(vToMs(Math.min(Math.max(msToV(playMs) + seconds, 0), total)));
+}
+function showSkipStep() {
+  const n = String(skipStep()).replace('.', ',');
+  $('btnBack').textContent = '« ' + n + ' с';
+  $('btnFwd').textContent = n + ' с »';
+}
+$('btnBack').onclick = () => skip(-skipStep());
+$('btnFwd').onclick = () => skip(skipStep());
+// После клика кнопка и ползунок отдают фокус, чтобы пробел и стрелки управляли плеером.
+document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !$('dlg').open) b.blur(); });
+$('vol').addEventListener('change', () => $('vol').blur());
 $('btnFit').onclick = () => { view = { a: 0, b: Math.max(total, 1) }; draw(); };
 $('vol').oninput = () => { for (const v of vids) v.volume = +$('vol').value; };
 $('btnPrev').onclick = () => stepFrame(-1);
@@ -444,8 +508,6 @@ async function checkUpdate() {
     if (v) { $('btnUpdate').textContent = 'Обновить до ' + v; $('btnUpdate').style.display = ''; }
   } catch (e) { /* нет сети или релизов ещё нет */ }
 }
-$('btnWhy').onclick = () => $('why').showModal();
-$('btnWhyClose').onclick = () => $('why').close();
 $('btnGetObs').onclick = async () => {
   const how = await invoke('install_obs');
   toast(how === 'winget'
@@ -460,6 +522,7 @@ async function refresh(force = false) {
   try {
     applyList(await invoke('list_segments'));
     marks = await invoke('get_marks');
+    tagGames();
     draw();
   } catch (e) { /* приложение ещё запускается */ }
 }
@@ -531,8 +594,8 @@ async function poll() {
   try {
     status = await invoke('get_status');
     $('dot').className = status.recording ? 'rec' : '';
-    $('state').textContent = status.recording ? 'Идёт запись: ' + (status.preset || '') : 'Ожидание';
-    $('fg').textContent = (status.obs ? '' : 'OBS выгружен, запустится вместе с игрой · ') + (status.fg_exe ? 'активно: ' + status.fg_exe : '');
+    $('state').textContent = status.recording ? 'Запись: ' + (status.preset || '') : 'Ожидание';
+    if (!status.error && !status.obs_installed) status.error = 'OBS Studio не найден: без него запись не работает';
     if (!status.error && status.encoder === 'x264') {
       status.error = 'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать';
     }
@@ -543,13 +606,12 @@ async function poll() {
     $('btnNow').style.display = status.recording ? '' : 'none';
     $('btnGetObs').style.display = status.obs_installed ? 'none' : '';
     $('btnGetFf').style.display = status.ffmpeg ? 'none' : '';
-    if (!status.obs_installed) $('fg').textContent = 'OBS Studio не найден: без него запись не работает';
   } catch (e) { $('state').textContent = 'Нет связи с приложением'; }
 }
 
 // ---------- настройки ----------
 const SCALARS = ['cache_dir', 'clips_dir', 'max_cache_gb', 'max_cache_hours', 'start_delay_s', 'stop_delay_s', 'bitrate_kbps', 'fps',
-  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir', 'encoder'];
+  'obs_idle_close_min', 'rewind_s', 'save_last_s', 'hotkey_replay', 'hotkey_save', 'hotkey_mark', 'obs_dir', 'encoder', 'skip_s'];
 const CHECKS = ['mute_mic', 'warm_window', 'replay_no_focus', 'replay_other_monitor', 'autostart'];
 
 function presetRow(p) {
@@ -603,6 +665,7 @@ $('btnApply').onclick = async () => {
   });
   try {
     cfg = await invoke('set_config', { cfg: next });
+    showSkipStep();
     $('dlg').close();
     toast('Настройки сохранены');
     refresh();
@@ -613,6 +676,7 @@ $('btnApply').onclick = async () => {
 draw();
 (async () => {
   try { cfg = await invoke('get_config'); } catch (e) { /* возьмём значения по умолчанию */ }
+  showSkipStep();
   await poll();
   await refresh(true);
   // Окно могло быть создано ради повтора: по клавише или сразу после ухода из игры.

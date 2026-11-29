@@ -58,7 +58,8 @@ footer { background: var(--panel); border-top: 1px solid var(--line); }
 #btnPlay { width: 38px; }
 #clock { font-variant-numeric: tabular-nums; min-width: 150px; }
 #sel { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 90px; text-align: right; }
-#vol { width: 90px; accent-color: var(--accent); }
+#vol { width: 90px; accent-color: var(--accent); outline: none; }
+#btnBack, #btnFwd { min-width: 56px; }
 #tl { display: block; width: 100%; height: 92px; cursor: pointer; }
 #hint { color: var(--dim); font-size: 11px; padding: 2px 12px 7px; }
 

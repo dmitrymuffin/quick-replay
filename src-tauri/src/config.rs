@@ -55,6 +55,8 @@ pub struct Config {
     pub overloaded: Vec<String>,
     /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
     pub rewind_s: f64,
+    /// На сколько секунд перематывают кнопки и стрелки.
+    pub skip_s: f64,
     /// Держать окно в памяти, пока идёт запись, чтобы повтор открывался мгновенно.
     pub warm_window: bool,
     /// Горячие клавиши. Пустая строка отключает действие.
@@ -98,6 +100,7 @@ impl Default for Config {
             verified_encoder: String::new(),
             overloaded: vec![],
             rewind_s: 5.0,
+            skip_s: 5.0,
             warm_window: true,
             hotkey_replay: "Ctrl+Shift+R".into(),
             hotkey_save: "Ctrl+Shift+S".into(),
@@ -171,6 +174,7 @@ pub fn normalize(mut c: Config) -> Config {
     c.max_cache_hours = c.max_cache_hours.max(0.1);
     c.obs_idle_close_min = c.obs_idle_close_min.max(0.0);
     c.rewind_s = c.rewind_s.clamp(0.0, 600.0);
+    c.skip_s = c.skip_s.clamp(0.1, 3600.0);
     c.save_last_s = c.save_last_s.clamp(2.0, 3600.0);
     c.start_delay_s = c.start_delay_s.max(0.0);
     c.stop_delay_s = c.stop_delay_s.max(1.0);

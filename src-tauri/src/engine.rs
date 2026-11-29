@@ -24,9 +24,52 @@ pub enum Cmd {
 /// Отрезки записи, когда игра не была на переднем плане (миллисекунды Unix).
 #[derive(Default)]
 pub struct Activity {
+    /// Сеансы записи: начало, конец и название пресета (игры).
+    pub sessions: Vec<(i64, i64, String)>,
+    /// Текущий сеанс записи: начало и название.
+    pub open_session: Option<(i64, String)>,
     pub inactive: Vec<(i64, i64)>,
     /// Начало текущего незакрытого отрезка.
     pub open: Option<i64>,
+}
+
+fn sessions_path() -> std::path::PathBuf {
+    crate::config::path().with_file_name("sessions.json")
+}
+
+/// Сеансы записи из файла. Если файла ещё нет, они восстанавливаются по журналу событий.
+fn load_sessions() -> Vec<(i64, i64, String)> {
+    if let Ok(text) = std::fs::read_to_string(sessions_path()) {
+        return serde_json::from_str(&text).unwrap_or_default();
+    }
+    use chrono::TimeZone;
+    let Ok(log) = std::fs::read_to_string(crate::config::path().with_file_name("log.txt")) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    let mut open: Option<(i64, String)> = None;
+    for line in log.lines() {
+        let (Some(stamp), Some(msg)) = (line.get(..23), line.get(24..)) else { continue };
+        let Ok(t) = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.3f") else { continue };
+        let Some(ms) = chrono::Local.from_local_datetime(&t).earliest().map(|d| d.timestamp_millis()) else {
+            continue;
+        };
+        let started = msg.strip_prefix("запись начата: ").map(|r| r.split(", кодировщик").next().unwrap_or(r).to_string());
+        let ended = msg.starts_with("запись остановлена")
+            || msg.starts_with("остановка записи запрошена")
+            || msg.starts_with("OBS не отвечает");
+        if started.is_some() || ended {
+            if let Some((s, name)) = open.take() {
+                if name != "Проверка" && ms - s > 1500 {
+                    out.push((s, ms, name));
+                }
+            }
+        }
+        if let Some(name) = started {
+            open = Some((ms, name));
+        }
+    }
+    out
 }
 
 pub fn now_ms() -> i64 {
@@ -323,6 +366,7 @@ impl Engine {
         }
         crate::tools::log(&format!("запись начата: {name}, кодировщик {}", self.encoder));
         self.recording = true;
+        self.open_session(name);
         self.preset = Some(name.to_string());
         self.target = Some(t.clone());
         self.cand = None;
@@ -346,6 +390,7 @@ impl Engine {
             }
             self.stopping = Some(Instant::now());
         }
+        self.close_session();
         self.close_inactive(now_ms());
         self.recording = false;
         self.manual = false;
@@ -407,6 +452,7 @@ impl Engine {
             if !o.broken && obs::is_ours(o) && o.recording().unwrap_or(false) {
                 crate::tools::log("в OBS идёт запись, о которой движок не знал: взята под управление");
                 self.recording = true;
+                self.open_session("Запись");
                 self.preset = Some("Запись".into());
                 self.inactive_since = None;
                 self.stats = None;
@@ -446,6 +492,28 @@ impl Engine {
             return true;
         }
         false
+    }
+
+    /// Отмечает начало сеанса записи для игры с этим названием.
+    fn open_session(&mut self, name: &str) {
+        self.close_session();
+        if name != "Проверка" {
+            self.activity.lock().unwrap().open_session = Some((now_ms(), name.to_string()));
+        }
+    }
+
+    /// Закрывает текущий сеанс записи и сохраняет список на диск.
+    fn close_session(&mut self) {
+        let mut a = self.activity.lock().unwrap();
+        let Some((start, name)) = a.open_session.take() else { return };
+        let end = now_ms();
+        if end - start > 1500 {
+            a.sessions.push((start, end, name));
+        }
+        // Старше двух недель не храним: кэш записи столько не живёт.
+        let oldest = end - 14 * 24 * 3_600_000;
+        a.sessions.retain(|s| s.1 >= oldest);
+        let _ = std::fs::write(sessions_path(), serde_json::to_string(&a.sessions).unwrap_or_default());
     }
 
     fn close_inactive(&mut self, end: i64) {
@@ -564,6 +632,11 @@ impl Engine {
                         match apply_target(o, &tgt) {
                             Ok(()) => {
                                 self.target = Some(tgt);
+                                // Запись продолжается, но на экране уже другая игра.
+                                if self.preset.as_deref() != Some(p.name.as_str()) {
+                                    let name = p.name.clone();
+                                    self.open_session(&name);
+                                }
                                 self.preset = Some(p.name.clone());
                             }
                             Err(e) => self.error = Some(e.to_string()),
@@ -715,6 +788,7 @@ pub fn run(
         last_evict: None,
         error: None,
     };
+    e.activity.lock().unwrap().sessions = load_sessions();
     loop {
         let c = cfg.lock().unwrap().clone();
         while let Ok(cmd) = rx.try_recv() {
