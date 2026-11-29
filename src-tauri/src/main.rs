@@ -141,7 +141,14 @@ fn get_config(app: State<AppState>) -> Config {
 
 #[tauri::command]
 fn set_config(handle: AppHandle, app: State<AppState>, cfg: Config) -> Result<Config, String> {
-    let cfg = config::normalize(cfg);
+    let mut cfg = config::normalize(cfg);
+    // Эти поля заполняет движок. Окно могло открыть настройки до того, как они изменились,
+    // поэтому при сохранении берём их из текущих настроек, а не из присланных.
+    {
+        let cur = app.cfg.lock().unwrap();
+        cfg.verified_encoder = cur.verified_encoder.clone();
+        cfg.overloaded = cur.overloaded.clone();
+    }
     config::save(&cfg).map_err(|e| e.to_string())?;
     *app.cfg.lock().unwrap() = cfg.clone();
     app.send(Cmd::Reload);
