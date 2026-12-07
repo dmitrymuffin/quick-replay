@@ -12,8 +12,6 @@
     <span class="grow"></span>
     <span id="err"></span>
     <button id="btnNow" title="Закрыть текущий файл записи и показать последние секунды">До текущего момента</button>
-    <button id="btnGetObs" class="primary" style="display:none" title="Реплей записывает экран через OBS Studio">Установить OBS</button>
-    <button id="btnGetFf" class="primary" style="display:none" title="ffmpeg нужен для таймлайна и вырезки клипов">Скачать ffmpeg</button>
     <button id="btnUpdate" class="primary" style="display:none">Обновить</button>
     <button id="btnClips">Папка клипов</button>
     <button id="btnSettings">Настройки</button>
@@ -101,6 +99,17 @@
       <button type="button" id="btnApply" class="primary">ОК</button>
     </div>
   </dialog>
+
+  <div id="setup" hidden>
+    <div class="box">
+      <h2>Осталось поставить</h2>
+      <div class="need" id="needObs"><span>OBS Studio</span><span>190 МБ</span></div>
+      <div class="need" id="needFf"><span>ffmpeg</span><span>120 МБ</span></div>
+      <div id="setupBar"><div></div></div>
+      <div id="setupText"></div>
+      <button id="btnSetup" class="primary">Установить</button>
+    </div>
+  </div>
 
   <div id="toast"></div>
   <script src="app.js"></script>

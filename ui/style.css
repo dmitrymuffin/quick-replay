@@ -138,3 +138,21 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 #dlg #setNav button:hover { background: #2f323d; }
 #dlg #setNav button.on { background: #284cb8; }
 #dlg #addGame { width: auto; max-width: 100%; margin-top: 4px; }
+
+/* ---------- экран подготовки ---------- */
+#setup {
+  position: fixed; inset: 0; z-index: 20; background: rgba(15, 16, 20, .94);
+  display: flex; align-items: center; justify-content: center;
+}
+#setup[hidden] { display: none; }
+#setup .box { width: 380px; background: #272a33; border: 1px solid #3c404d; border-radius: 8px; padding: 22px 24px; }
+#setup h2 { margin: 0 0 14px; }
+#setup .need { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #1d1f26; }
+#setup .need[hidden] { display: none; }
+#setup .need span:last-child { color: var(--dim); }
+#setupBar { height: 6px; background: #1d1f26; border-radius: 3px; margin: 18px 0 8px; overflow: hidden; }
+#setupBar > div { height: 100%; width: 0; background: #476bd7; transition: width .25s; }
+#setupBar.busy > div { animation: setup-pulse 1.2s ease-in-out infinite; }
+@keyframes setup-pulse { 50% { opacity: .35; } }
+#setupText { min-height: 18px; color: var(--dim); font-size: 12px; margin-bottom: 14px; }
+#btnSetup { width: 100%; padding: 8px; }

@@ -509,13 +509,6 @@ $('btnNow').onclick = async () => {
   $('btnNow').disabled = false;
 };
 
-$('btnGetFf').onclick = async () => {
-  $('btnGetFf').disabled = true;
-  toast('Скачиваю ffmpeg (около 100 МБ), это займёт минуту…');
-  try { await invoke('install_ffmpeg'); toast('ffmpeg установлен'); refresh(true); }
-  catch (e) { toast('Не удалось скачать ffmpeg: ' + e, true); }
-  $('btnGetFf').disabled = false;
-};
 $('btnUpdate').onclick = async () => {
   $('btnUpdate').disabled = true;
   toast('Скачиваю обновление, программа перезапустится сама…');
@@ -529,11 +522,27 @@ async function checkUpdate() {
     if (v) { $('btnUpdate').textContent = 'Обновить до ' + v; $('btnUpdate').style.display = ''; }
   } catch (e) { /* нет сети или релизов ещё нет */ }
 }
-$('btnGetObs').onclick = async () => {
-  const how = await invoke('install_obs');
-  toast(how === 'winget'
-    ? 'Открылось окно установки OBS. Когда оно закончит, реплей найдёт OBS сам.'
-    : 'Открылась страница загрузки OBS. После установки реплей найдёт его сам.');
+// ---------- подготовка: OBS и ffmpeg ----------
+// Экран закрывает окно, пока чего-то не хватает. Установка идёт в фоне, окно следит за ходом.
+const mb = (n) => Math.round(n / 1048576);
+let setupWatch = null;
+async function watchSetup() {
+  try {
+    const p = await invoke('setup_status');
+    const pct = p.total ? Math.min(100, (p.done / p.total) * 100) : (p.running ? 100 : 0);
+    $('setupBar').firstElementChild.style.width = pct + '%';
+    $('setupBar').classList.toggle('busy', p.running && !p.total);
+    $('setupText').textContent = p.error ? 'Не получилось: ' + p.error
+      : p.running ? p.step + (p.total ? ' · ' + mb(p.done) + ' из ' + mb(p.total) + ' МБ' : '') : '';
+    $('btnSetup').disabled = p.running;
+    $('btnSetup').textContent = p.error ? 'Повторить' : 'Установить';
+    if (!p.running) { clearInterval(setupWatch); setupWatch = null; poll(); }
+  } catch (e) { /* приложение ещё запускается */ }
+}
+$('btnSetup').onclick = () => {
+  invoke('setup_run');
+  $('btnSetup').disabled = true;
+  if (!setupWatch) setupWatch = setInterval(watchSetup, 300);
 };
 $('btnClips').onclick = async () => invoke('reveal', { path: (await invoke('get_config')).clips_dir });
 
@@ -625,15 +634,16 @@ async function poll() {
     status = await invoke('get_status');
     $('dot').className = status.recording ? 'rec' : '';
     $('state').textContent = status.recording ? 'Запись: ' + (status.preset || '') : 'Ожидание';
-    if (!status.error && !status.obs_installed) status.error = 'OBS Studio не найден: без него запись не работает';
     if (!status.error && status.encoder === 'x264') {
       status.error = 'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать';
     }
     $('err').textContent = status.error || '';
     $('err').title = status.error || '';
     $('btnNow').style.display = status.recording ? '' : 'none';
-    $('btnGetObs').style.display = status.obs_installed ? 'none' : '';
-    $('btnGetFf').style.display = status.ffmpeg ? 'none' : '';
+    const missing = !status.obs_installed || !status.ffmpeg;
+    $('needObs').hidden = status.obs_installed;
+    $('needFf').hidden = status.ffmpeg;
+    $('setup').hidden = !missing && !setupWatch;
   } catch (e) { $('state').textContent = 'Нет связи с приложением'; }
 }
 

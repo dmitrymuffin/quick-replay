@@ -4,6 +4,7 @@ mod config;
 mod engine;
 mod obs;
 mod segments;
+mod setup;
 mod tools;
 mod win;
 
@@ -37,6 +38,8 @@ struct AppState {
     hotkey_err: Mutex<Option<String>>,
     /// Результат последней проверки ffmpeg и её время.
     ffmpeg_ok: Mutex<Option<(bool, Instant)>>,
+    /// Ход установки OBS и ffmpeg.
+    setup: setup::Shared,
 }
 
 impl AppState {
@@ -97,15 +100,12 @@ fn get_status(app: State<AppState>) -> Status {
         *ff = Some((tools::available(), Instant::now()));
     }
     s.ffmpeg = ff.map(|(ok, _)| ok).unwrap_or(false);
+    let fake = std::env::var("QUICK_REPLAY_FAKE_MISSING").unwrap_or_default();
+    if !fake.is_empty() && app.setup.lock().unwrap().step != "Готово" {
+        s.obs_installed &= !fake.contains("obs");
+        s.ffmpeg &= !fake.contains("ffmpeg");
+    }
     s
-}
-
-/// Докачивает собственную копию ffmpeg.
-#[tauri::command(async)]
-fn install_ffmpeg(app: State<AppState>) -> Result<(), String> {
-    tools::install().map_err(|e| e.to_string())?;
-    *app.ffmpeg_ok.lock().unwrap() = None;
-    Ok(())
 }
 
 /// Проверяет, есть ли новая версия в релизах на GitHub. Возвращает её номер.
@@ -200,28 +200,51 @@ fn take_replay(app: State<AppState>) -> Option<i64> {
     app.pending_replay.lock().unwrap().take()
 }
 
-/// Ставит OBS Studio: через winget в видимом окне консоли, а если его нет — открывает
-/// официальную страницу загрузки.
+/// Ход подготовки для окна.
 #[tauri::command(async)]
-fn install_obs() -> String {
-    use std::os::windows::process::CommandExt;
-    let has_winget = std::process::Command::new("winget")
-        .arg("--version")
-        .creation_flags(0x0800_0000)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if has_winget {
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", "Установка OBS Studio", "cmd", "/k"])
-            .arg("winget install -e --id OBSProject.OBSStudio --accept-source-agreements --accept-package-agreements")
-            .spawn();
-        "winget".into()
-    } else {
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", "", "https://obsproject.com/download"])
-            .spawn();
-        "page".into()
+fn setup_status(app: State<AppState>) -> setup::Progress {
+    app.setup.lock().unwrap().clone()
+}
+
+/// Ставит то, чего не хватает: OBS Studio и ffmpeg. Работает в фоне, окно следит за ходом
+/// через setup_status. Повторный вызов во время работы ничего не делает.
+#[tauri::command(async)]
+fn setup_run(app: State<AppState>) {
+    {
+        let mut p = app.setup.lock().unwrap();
+        if p.running {
+            return;
+        }
+        *p = setup::Progress { running: true, step: "Начинаю".into(), ..Default::default() };
+    }
+    // Проверка окна программы: QUICK_REPLAY_FAKE_MISSING=obs,ffmpeg считает их отсутствующими,
+    // при этом установщик OBS только скачивается и проверяется, но не запускается.
+    let fake = std::env::var("QUICK_REPLAY_FAKE_MISSING").unwrap_or_default();
+    let obs_dir = app.cfg.lock().unwrap().obs_dir.clone();
+    let mut result: Result<(), anyhow::Error> = Ok(());
+    if fake.contains("obs") {
+        result = setup::download_obs(&app.setup).map(|f| {
+            let _ = std::fs::remove_file(f);
+        });
+    } else if obs::install_dir(&obs_dir).is_none() {
+        result = setup::install_obs(&app.setup);
+    }
+    if result.is_ok() && (fake.contains("ffmpeg") || !tools::available()) {
+        result = setup::install_ffmpeg(&app.setup);
+    }
+    *app.ffmpeg_ok.lock().unwrap() = None;
+    app.send(Cmd::Reload);
+    let mut p = app.setup.lock().unwrap();
+    p.running = false;
+    match result {
+        Ok(()) => {
+            p.step = "Готово".into();
+            tools::log("подготовка: OBS и ffmpeg на месте");
+        }
+        Err(e) => {
+            tools::log(&format!("подготовка не удалась: {e}"));
+            p.error = Some(e.to_string());
+        }
     }
 }
 
@@ -505,6 +528,7 @@ fn main() {
             hotkeys: Mutex::new(vec![]),
             hotkey_err: Mutex::new(None),
             ffmpeg_ok: Mutex::new(None),
+            setup: Arc::new(Mutex::new(setup::Progress::default())),
         })
         .invoke_handler(tauri::generate_handler![
             get_status,
@@ -516,12 +540,12 @@ fn main() {
             export_clip,
             get_marks,
             take_replay,
-            install_obs,
+            setup_status,
+            setup_run,
             pick_folder,
             list_programs,
             reveal_log,
             pause_hotkeys,
-            install_ffmpeg,
             check_update,
             install_update,
             reveal
