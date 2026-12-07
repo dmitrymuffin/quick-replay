@@ -81,7 +81,7 @@ struct Marks {
     marks: Vec<i64>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_status(app: State<AppState>) -> Status {
     let mut s = app.status.lock().unwrap().clone();
     if s.error.is_none() {
@@ -134,7 +134,7 @@ async fn install_update(handle: AppHandle) -> Result<(), String> {
     handle.restart()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_config(app: State<AppState>) -> Config {
     app.cfg.lock().unwrap().clone()
 }
@@ -180,7 +180,7 @@ fn export_clip(app: State<AppState>, start_ms: i64, end_ms: i64) -> Result<Strin
 }
 
 /// Неигровые отрезки записи и метки для таймлайна.
-#[tauri::command]
+#[tauri::command(async)]
 fn get_marks(app: State<AppState>) -> Marks {
     let a = app.activity.lock().unwrap();
     let mut inactive = a.inactive.clone();
@@ -195,14 +195,14 @@ fn get_marks(app: State<AppState>) -> Marks {
 }
 
 /// Отдаёт окну момент повтора, запрошенный горячей клавишей.
-#[tauri::command]
+#[tauri::command(async)]
 fn take_replay(app: State<AppState>) -> Option<i64> {
     app.pending_replay.lock().unwrap().take()
 }
 
 /// Ставит OBS Studio: через winget в видимом окне консоли, а если его нет — открывает
 /// официальную страницу загрузки.
-#[tauri::command]
+#[tauri::command(async)]
 fn install_obs() -> String {
     use std::os::windows::process::CommandExt;
     let has_winget = std::process::Command::new("winget")
@@ -245,7 +245,7 @@ fn pause_hotkeys(handle: AppHandle, on: bool) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal(path: String) {
     let p = std::path::Path::new(&path);
     let mut cmd = std::process::Command::new("explorer");
@@ -301,12 +301,17 @@ fn show_main(app: &AppHandle, activate: bool, other_monitor: bool) {
         if other_monitor {
             place_on_other_monitor(&w);
         }
+        let was_visible = w.is_visible().unwrap_or(true);
         if activate {
             let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
         } else if let Ok(h) = w.hwnd() {
             win::show_no_activate(h.0 as isize);
+        }
+        // Окно было скрыто и появилось: страница покажет последний момент игры.
+        if !was_visible {
+            let _ = app.emit("opened", ());
         }
     });
 }
@@ -572,6 +577,8 @@ fn main() {
                 let recording = st.status.lock().unwrap().recording;
                 if warm && recording {
                     let _ = window.hide();
+                    // Скрытое окно останавливает воспроизведение и опросы.
+                    let _ = window.emit("window-hidden", ());
                     api.prevent_close();
                 }
             }

@@ -592,8 +592,9 @@ impl Engine {
         crate::tools::set_obs_dir(self.obs_dir.clone());
         self.cfg_snapshot = c.clone();
         if self.recording {
-            if let Err(e) = self.ensure_obs(false) {
-                self.error = Some(e.to_string());
+            match self.ensure_obs(false) {
+                Ok(()) => self.error = None,
+                Err(e) => self.error = Some(e.to_string()),
             }
         } else if matched.is_some() {
             match self.ensure_setup(c, true) {

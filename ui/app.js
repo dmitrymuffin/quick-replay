@@ -439,6 +439,7 @@ $('btnFwd').onclick = () => skip(skipStep());
 document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !$('dlg').open) b.blur(); });
 $('vol').addEventListener('change', () => $('vol').blur());
 $('btnFit').onclick = () => { view = { a: 0, b: Math.max(total, 1) }; draw(); };
+$('btnLatest').onclick = () => toLatest();
 $('vol').oninput = () => { for (const v of vids) v.volume = +$('vol').value; };
 $('btnPrev').onclick = () => stepFrame(-1);
 $('btnNext').onclick = () => stepFrame(1);
@@ -538,7 +539,7 @@ $('btnClips').onclick = async () => invoke('reveal', { path: (await invoke('get_
 
 async function refresh(force = false) {
   // Свёрнутое окно не опрашивает диск.
-  if (document.hidden && !force) return;
+  if ((document.hidden || !windowShown) && !force) return;
   try {
     applyList(await invoke('list_segments'));
     marks = await invoke('get_marks');
@@ -578,20 +579,25 @@ async function jumpTo(targetMs, waitFresh) {
     const pv = msToV(end);
     view = { a: pv - 50, b: pv + 10 };
     clampView();
-    // Без отката остаёмся на последнем кадре игры, с откатом — проигрываем до него.
-    if (rewind >= 300) { setPlaying(true); stopAtMs = end - 50; }
+    // Воспроизведение начинается только по кнопке. Запущенное отсюда, оно дойдёт до
+    // последнего кадра игры и остановится.
+    stopAtMs = end - 50;
     window.lastJump = { target: targetMs, ms: Math.round(performance.now() - t0) };
   } finally { jumping = false; }
 }
 
-async function onFocus() {
-  if (Date.now() < holdFocusUntil || jumping) return;
+// Окно скрыто (закрыто крестиком во время записи): ничего не опрашиваем и не играем.
+let windowShown = true;
+
+// Показывает последний момент игры: закрывает текущий файл записи и ставит курсор за
+// несколько секунд до конца. Вызывается кнопкой "Сейчас" и когда окно открыли заново.
+async function toLatest() {
   try {
     const st = await invoke('get_status');
-    if (!st.last_game_ms || st.last_game_ms <= handledGameMs + 1500) return;
-    handledGameMs = st.last_game_ms;
     if (st.recording) { try { await invoke('split_now'); } catch (e) { /* покажем то, что есть */ } }
-    await jumpTo(st.last_game_ms, st.recording);
+    const target = st.recording ? (st.last_game_ms || Date.now()) : Number.MAX_SAFE_INTEGER;
+    if (st.last_game_ms) handledGameMs = st.last_game_ms;
+    await jumpTo(target, st.recording);
   } catch (e) { /* приложение ещё запускается */ }
 }
 
@@ -606,11 +612,14 @@ async function onReplay() {
   } catch (e) { /* приложение ещё запускается */ }
 }
 
-window.addEventListener('focus', onFocus);
-if (T) T.event.listen('replay', onReplay);
+if (T) {
+  T.event.listen('replay', () => { windowShown = true; onReplay(); });
+  T.event.listen('opened', () => { windowShown = true; toLatest(); });
+  T.event.listen('window-hidden', () => { windowShown = false; setPlaying(false); });
+}
 
 async function poll() {
-  if (document.hidden) return;
+  if (document.hidden || !windowShown) return;
   try {
     status = await invoke('get_status');
     $('dot').className = status.recording ? 'rec' : '';
@@ -739,7 +748,7 @@ draw();
   await refresh(true);
   // Окно могло быть создано ради повтора: по клавише или сразу после ухода из игры.
   await onReplay();
-  if (document.hasFocus()) await onFocus();
+  await toLatest();
   checkUpdate();
 })();
 setInterval(poll, 1000);
