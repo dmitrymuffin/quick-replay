@@ -13,7 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYSCREEN, SW_SHOWNOACTIVATE,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
@@ -48,6 +50,30 @@ unsafe fn exe_path_of(hwnd: HWND) -> String {
 
 unsafe fn exe_of(hwnd: HWND) -> String {
     exe_path_of(hwnd).rsplit('\\').next().unwrap_or("").to_lowercase()
+}
+
+/// Старший номер версии файла программы (например, 33 для OBS 33.0.3).
+pub fn file_version_major(path: &str) -> Option<u32> {
+    unsafe {
+        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        let size = GetFileVersionInfoSizeW(PCWSTR(wide.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(wide.as_ptr()), None, size, data.as_mut_ptr() as *mut _).ok()?;
+        let root: Vec<u16> = "\\".encode_utf16().chain(Some(0)).collect();
+        let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(data.as_ptr() as *const _, PCWSTR(root.as_ptr()), &mut ptr, &mut len).as_bool()
+            || ptr.is_null()
+            || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let info = &*(ptr as *const VS_FIXEDFILEINFO);
+        Some(info.dwFileVersionMS >> 16)
+    }
 }
 
 /// Название программы из сведений о версии её файла ("Описание файла" в свойствах).

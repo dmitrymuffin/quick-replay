@@ -642,6 +642,7 @@ async function poll() {
     $('btnNow').style.display = status.recording ? '' : 'none';
     const missing = !status.obs_installed || !status.ffmpeg;
     $('needObs').hidden = status.obs_installed;
+    $('needObsName').textContent = status.obs_old ? 'OBS Studio: обновить с версии ' + status.obs_old : 'OBS Studio';
     $('needFf').hidden = status.ffmpeg;
     $('setup').hidden = !missing && !setupWatch;
   } catch (e) { $('state').textContent = 'Нет связи с приложением'; }

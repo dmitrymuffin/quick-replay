@@ -226,7 +226,7 @@ fn setup_run(app: State<AppState>) {
         result = setup::download_obs(&app.setup).map(|f| {
             let _ = std::fs::remove_file(f);
         });
-    } else if obs::install_dir(&obs_dir).is_none() {
+    } else if obs::usable_dir(&obs_dir).0.is_none() {
         result = setup::install_obs(&app.setup);
     }
     if result.is_ok() && (fake.contains("ffmpeg") || !tools::available()) {
@@ -502,6 +502,7 @@ fn main() {
         let c = config::load();
         println!("obs_dir: {:?}", obs::install_dir(&c.obs_dir));
         println!("websocket_enabled: {}", obs::websocket_enabled());
+        println!("obs_version: {:?}, usable: {:?}", obs::install_dir(&c.obs_dir).and_then(|d| obs::version(&d)), obs::usable_dir(&c.obs_dir));
         return;
     }
 

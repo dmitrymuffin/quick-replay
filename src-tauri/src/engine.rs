@@ -87,6 +87,8 @@ pub struct Status {
     pub obs: bool,
     /// Найден ли установленный OBS Studio.
     pub obs_installed: bool,
+    /// OBS найден, но слишком старый: его версия.
+    pub obs_old: Option<u32>,
     /// Доступны ли ffmpeg и ffprobe (заполняется при выдаче статуса окну).
     pub ffmpeg: bool,
     /// Кодировщик, который будет использован для записи.
@@ -124,6 +126,8 @@ struct Engine {
     last_game_ms: Option<i64>,
     /// Папка установки OBS, None — не найден.
     obs_dir: Option<std::path::PathBuf>,
+    /// Версия найденного, но слишком старого OBS.
+    obs_old: Option<u32>,
     /// Кодировщик, под который настроен OBS: "nvenc", "amf", "qsv" или "x264".
     encoder: &'static str,
     /// OBS запущен этой программой (в трее), а не пользователем.
@@ -581,7 +585,9 @@ impl Engine {
         // вышла на передний план, то есть ещё до конца задержки старта.
         if self.obs_dir.is_none() && self.last_scan.map(|t| now - t > Duration::from_secs(10)).unwrap_or(true) {
             self.last_scan = Some(now);
-            self.obs_dir = obs::install_dir(&c.obs_dir);
+            let (dir, old) = obs::usable_dir(&c.obs_dir);
+            self.obs_dir = dir;
+            self.obs_old = old;
         }
         // OBS, запущенный нами в трее, не принимает команды и при этом показывает окно:
         // значит, он застрял на диалоге при старте (например, о кодировщике, которого нет).
@@ -620,7 +626,7 @@ impl Engine {
             }
         } else {
             let _ = self.ensure_obs(false);
-            self.error = if self.obs_dir.is_none() { Some("OBS Studio не установлен".into()) } else { None };
+            self.error = None;
         }
         let friend = c.friends.iter().any(|f| *f == fg.exe);
 
@@ -771,6 +777,7 @@ pub fn run(
         activity,
         last_game_ms: None,
         obs_dir: None,
+        obs_old: None,
         encoder: "",
         we_launched: false,
         cfg_snapshot: Config::default(),
@@ -810,7 +817,10 @@ pub fn run(
     e.activity.lock().unwrap().sessions = load_sessions();
     {
         let c = cfg.lock().unwrap().clone();
-        let dir = obs::install_dir(&c.obs_dir);
+        let (dir, old) = obs::usable_dir(&c.obs_dir);
+        if let Some(v) = old {
+            crate::tools::log(&format!("найден OBS {v}, нужен {} или новее", obs::MIN_VERSION));
+        }
         crate::tools::set_obs_dir(dir.clone());
         crate::tools::log(&format!(
             "запуск {}: OBS {}, кодировщики {:?}, выбран {}, перегружены {:?}, ffmpeg {}",
@@ -840,7 +850,9 @@ pub fn run(
                 Cmd::Reload => {
                     e.setup_ok = false;
                     e.setup_fail = None;
-                    e.obs_dir = obs::install_dir(&c.obs_dir);
+                    let (dir, old) = obs::usable_dir(&c.obs_dir);
+                    e.obs_dir = dir;
+                    e.obs_old = old;
                 }
                 Cmd::Quit(reply) => {
                     if e.recording {
@@ -903,6 +915,7 @@ pub fn run(
             s.fg_exe = fg_exe;
             s.obs = e.obs.is_some();
             s.obs_installed = e.obs_dir.is_some();
+            s.obs_old = e.obs_old;
             s.encoder = encoder;
             s.error = e.error.clone();
         }

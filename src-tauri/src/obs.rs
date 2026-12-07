@@ -56,6 +56,33 @@ pub fn install_dir(custom: &str) -> Option<PathBuf> {
     candidates.into_iter().find(has_exe)
 }
 
+/// С какой версии OBS работает программа: в 28-й появился встроенный websocket.
+pub const MIN_VERSION: u32 = 28;
+
+/// Старший номер версии установленного OBS.
+pub fn version(dir: &std::path::Path) -> Option<u32> {
+    let exe = dir.join("bin").join("64bit").join("obs64.exe");
+    crate::win::file_version_major(&exe.to_string_lossy())
+}
+
+/// Наименьшая допустимая версия. Для проверки окна её можно поднять переменной
+/// QUICK_REPLAY_OBS_MIN, чтобы установленный OBS считался устаревшим.
+fn min_version() -> u32 {
+    std::env::var("QUICK_REPLAY_OBS_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_VERSION)
+}
+
+/// Папка OBS, с которым программа может работать. Слишком старый OBS не подходит:
+/// тогда возвращается None, а второй элемент — найденная версия.
+pub fn usable_dir(custom: &str) -> (Option<PathBuf>, Option<u32>) {
+    let Some(dir) = install_dir(custom) else { return (None, None) };
+    match version(&dir) {
+        // Версию прочитать не удалось: не мешаем, пусть OBS попробует запуститься.
+        None => (Some(dir), None),
+        Some(v) if v >= min_version() => (Some(dir), None),
+        Some(v) => (None, Some(v)),
+    }
+}
+
 fn ws_config_path() -> PathBuf {
     obs_dir().join("plugin_config").join("obs-websocket").join("config.json")
 }

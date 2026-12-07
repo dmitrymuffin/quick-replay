@@ -210,7 +210,7 @@ pub fn install_obs(p: &Shared) -> Result<()> {
         .output()
         .map_err(|e| anyhow!("не удалось запустить установку OBS: {e}"))?;
     let _ = std::fs::remove_file(&file);
-    if crate::obs::install_dir("").is_none() {
+    if crate::obs::usable_dir("").0.is_none() {
         if out.status.success() {
             bail!("установка OBS завершилась, но программа не найдена");
         }
