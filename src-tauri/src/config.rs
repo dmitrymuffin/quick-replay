@@ -88,7 +88,7 @@ impl Default for Config {
             max_cache_gb: 50.0,
             max_cache_hours: 48.0,
             start_delay_s: 5.0,
-            stop_delay_s: 20.0,
+            stop_delay_s: 180.0,
             segment_minutes: 1,
             fps: 60,
             bitrate_kbps: 16000,
@@ -182,6 +182,11 @@ pub fn normalize(mut c: Config) -> Config {
     c.skip_s = c.skip_s.clamp(0.1, 3600.0);
     c.save_last_s = c.save_last_s.clamp(2.0, 3600.0);
     c.start_delay_s = c.start_delay_s.max(0.0);
+    // Прежнее значение по умолчанию (20 секунд) рвало запись при каждом коротком выходе из
+    // игры. Оно заменяется новым: запись продолжается три минуты после ухода.
+    if c.stop_delay_s == 20.0 {
+        c.stop_delay_s = 180.0;
+    }
     c.stop_delay_s = c.stop_delay_s.max(1.0);
     c
 }

@@ -640,7 +640,7 @@ async function poll() {
 // В окне только то, что человеку действительно нужно менять. Остальные значения лежат в
 // файле настроек и при сохранении не трогаются.
 const QUALITY = [[8000, 'Экономное · 3 ГБ/час'], [16000, 'Обычное · 6 ГБ/час'], [32000, 'Высокое · 12 ГБ/час']];
-const NUMBERS = ['rewind_s', 'skip_s', 'max_cache_gb', 'save_last_s'];
+const NUMBERS = ['rewind_s', 'skip_s', 'max_cache_gb', 'save_last_s', 'stop_delay_s'];
 const TEXTS = ['cache_dir', 'clips_dir', 'encoder', 'hotkey_replay', 'hotkey_save', 'hotkey_mark'];
 const field = (name) => $('form').elements[name];
 
