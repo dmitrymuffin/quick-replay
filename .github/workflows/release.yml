@@ -39,6 +39,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Quick Replay for OBS ${{ github.ref_name }}"
-          releaseBody: "Скачайте установщик ниже. Уже установленная программа обновится сама."
+          releaseBody: "Установщик ниже."
           releaseDraft: false
           prerelease: false
