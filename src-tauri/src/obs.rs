@@ -97,6 +97,37 @@ pub fn enable_websocket() -> Result<bool> {
     Ok(changed)
 }
 
+/// Дописывает в журнал программы последние строки журнала OBS: по ним видно, почему он
+/// не начал запись или завис.
+pub fn log_tail(lines: usize) {
+    let Ok(rd) = std::fs::read_dir(obs_dir().join("logs")) else { return };
+    let newest = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .max_by_key(|(t, _)| *t);
+    let Some((_, path)) = newest else { return };
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    for line in &all[all.len().saturating_sub(lines)..] {
+        crate::tools::log(&format!("    OBS: {}", line.chars().take(200).collect::<String>()));
+    }
+}
+
+/// OBS, который ещё ни разу не запускался, при первом старте показывает мастер автонастройки.
+/// В трее его не видно, а запись он задерживает. Отмечаем первый запуск как состоявшийся.
+/// Существующие настройки OBS не трогаются.
+pub fn suppress_first_run() {
+    let dir = obs_dir();
+    if dir.join("user.ini").exists() || dir.join("global.ini").exists() {
+        return;
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join("user.ini"), "[General]\nFirstRun=true\n");
+        crate::tools::log("OBS запускается впервые: мастер автонастройки отключён");
+    }
+}
+
 /// Включён ли websocket в сохранённых настройках OBS.
 pub fn websocket_enabled() -> bool {
     std::fs::read_to_string(ws_config_path())

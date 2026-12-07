@@ -245,6 +245,12 @@ fn pause_hotkeys(handle: AppHandle, on: bool) {
     }
 }
 
+/// Показывает файл журнала в проводнике.
+#[tauri::command(async)]
+fn reveal_log() {
+    reveal(config::path().with_file_name("log.txt").to_string_lossy().into_owned());
+}
+
 #[tauri::command(async)]
 fn reveal(path: String) {
     let p = std::path::Path::new(&path);
@@ -499,6 +505,7 @@ fn main() {
             take_replay,
             install_obs,
             pick_folder,
+            reveal_log,
             pause_hotkeys,
             install_ffmpeg,
             check_update,

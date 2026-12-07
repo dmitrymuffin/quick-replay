@@ -718,6 +718,7 @@ $('btnAddPreset').onclick = () => {
   row.querySelector('[data-k="name"]').focus();
 };
 $('btnCancel').onclick = () => $('dlg').close();
+$('btnLog').onclick = () => invoke('reveal_log');
 $('btnApply').onclick = async () => {
   const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
   const next = { ...cfg };

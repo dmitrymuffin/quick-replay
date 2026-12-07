@@ -162,6 +162,8 @@ struct Engine {
     active_since: Option<Instant>,
     inactive_since: Option<Instant>,
     retry_at: Option<Instant>,
+    /// Сколько раз подряд OBS принял команду старта, но запись не началась.
+    start_fails: u8,
     manual_pending: Option<Instant>,
     idle_since: Option<Instant>,
     last_evict: Option<Instant>,
@@ -219,6 +221,7 @@ impl Engine {
                     // OBS не запущен: метки сеанса остались от выгрузки, а его настройки
                     // можно править, не боясь, что он их перезапишет.
                     obs::clear_sentinel();
+                    obs::suppress_first_run();
                     let _ = obs::enable_websocket();
                     obs::patch_profile_encoder(crate::tools::choose_encoder(&self.cfg_snapshot), &self.cfg_snapshot);
                     let bin = dir.join("bin").join("64bit");
@@ -274,8 +277,9 @@ impl Engine {
     }
 
     /// Принудительно завершает OBS, запущенный этой программой, и убирает метки сбоя.
-    fn kill_our_obs(&mut self) {
-        crate::tools::log(&format!("OBS не отвечает или не начал запись (кодировщик {}): перезапуск", self.encoder));
+    fn kill_our_obs(&mut self, reason: &str) {
+        crate::tools::log(&format!("перезапуск OBS: {reason} (кодировщик {})", self.encoder));
+        obs::log_tail(12);
         self.obs = None;
         self.setup_ok = false;
         self.setup_fail = None;
@@ -310,7 +314,7 @@ impl Engine {
                     // о кодировщике, которого нет. Исключаем кодировщик и перезапускаем OBS.
                     let failed = self.encoder;
                     crate::tools::mark_encoder_failed(failed);
-                    self.kill_our_obs();
+                    self.kill_our_obs("OBS перестал отвечать во время настройки");
                     obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     return Err(anyhow!("кодировщик {failed} не запустился ({e}), пробую следующий"));
                 }
@@ -340,11 +344,12 @@ impl Engine {
             let _ = obs::idle(o);
             return Err(e);
         }
-        // OBS подтверждает команду сразу, а кодировщик может не запуститься чуть позже.
-        // Тогда этот кодировщик исключается, и следующая попытка возьмёт другой.
+        // OBS подтверждает команду сразу, а сама запись начинается чуть позже. Под нагрузкой
+        // это занимает секунды, поэтому ждём до 8 секунд. Одна неудача ничего не значит:
+        // кодировщик считается нерабочим только после трёх подряд.
         let asked = Instant::now();
         let mut active = false;
-        while asked.elapsed() < Duration::from_secs(4) {
+        while asked.elapsed() < Duration::from_secs(8) {
             std::thread::sleep(Duration::from_millis(300));
             if o.recording().unwrap_or(true) {
                 active = true;
@@ -352,18 +357,30 @@ impl Engine {
             }
         }
         if !active {
+            self.start_fails += 1;
+            crate::tools::log(&format!(
+                "OBS принял команду, но запись не началась за 8 с (кодировщик {}, попытка {} из 3)",
+                self.encoder, self.start_fails
+            ));
+            obs::log_tail(12);
+            if self.start_fails < 3 {
+                let _ = obs::idle(o);
+                return Err(anyhow!("OBS не начал запись, повторяю"));
+            }
+            self.start_fails = 0;
             let failed = self.encoder;
             crate::tools::mark_encoder_failed(failed);
             self.setup_ok = false;
             if self.we_launched {
                 // OBS, запущенный нами в трее, показывает о сбое невидимый диалог: перезапускаем его.
-                self.kill_our_obs();
+                self.kill_our_obs("запись не началась три раза подряд");
                 obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
             } else {
                 let _ = obs::idle(o);
             }
             return Err(anyhow!("кодировщик {failed} не запустился, пробую следующий"));
         }
+        self.start_fails = 0;
         crate::tools::log(&format!("запись начата: {name}, кодировщик {}", self.encoder));
         self.recording = true;
         self.open_session(name);
@@ -419,7 +436,7 @@ impl Engine {
             // OBS не смог остановиться за три минуты: такой процесс уже не спасти.
             crate::tools::log("OBS не остановил запись за 3 минуты");
             if self.we_launched {
-                self.kill_our_obs();
+                self.kill_our_obs("OBS не остановил запись");
             }
         } else {
             crate::tools::log(&format!("запись остановлена (OBS дописывал {:.1} с)", since.elapsed().as_secs_f64()));
@@ -579,7 +596,7 @@ impl Engine {
                         let failed = crate::tools::choose_encoder(c);
                         self.encoder = failed;
                         crate::tools::mark_encoder_failed(failed);
-                        self.kill_our_obs();
+                        self.kill_our_obs("OBS висит на диалоге при запуске");
                         obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     }
                 } else {
@@ -784,12 +801,27 @@ pub fn run(
         active_since: None,
         inactive_since: None,
         retry_at: None,
+        start_fails: 0,
         manual_pending: None,
         idle_since: None,
         last_evict: None,
         error: None,
     };
     e.activity.lock().unwrap().sessions = load_sessions();
+    {
+        let c = cfg.lock().unwrap().clone();
+        let dir = obs::install_dir(&c.obs_dir);
+        crate::tools::set_obs_dir(dir.clone());
+        crate::tools::log(&format!(
+            "запуск {}: OBS {}, кодировщики {:?}, выбран {}, перегружены {:?}, ffmpeg {}",
+            env!("CARGO_PKG_VERSION"),
+            dir.map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| "не найден".into()),
+            crate::tools::usable_encoders(),
+            crate::tools::choose_encoder(&c),
+            c.overloaded,
+            if crate::tools::available() { "есть" } else { "нет" }
+        ));
+    }
     loop {
         let c = cfg.lock().unwrap().clone();
         while let Ok(cmd) = rx.try_recv() {
