@@ -614,7 +614,8 @@ async function onReplay() {
 
 if (T) {
   T.event.listen('replay', () => { windowShown = true; onReplay(); });
-  T.event.listen('opened', () => { windowShown = true; toLatest(); });
+  // Окно показали снова: позиция остаётся там, где её оставили. К свежему моменту ведёт кнопка "Сейчас".
+  T.event.listen('opened', () => { windowShown = true; refresh(true); });
   T.event.listen('window-hidden', () => { windowShown = false; setPlaying(false); });
 }
 

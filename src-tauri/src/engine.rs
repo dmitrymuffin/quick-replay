@@ -890,16 +890,20 @@ pub fn run(
                 let _ = crate::config::save(&g);
             }
         }
+        // Всё, что требует обращений к системе, вычисляется до захвата блокировки статуса:
+        // пока она занята, окно не может получить статус.
+        let fg_exe = win::foreground().map(|f| f.exe).unwrap_or_default();
+        let encoder = crate::tools::choose_encoder(&c).to_string();
         {
             let mut s = status.lock().unwrap();
             s.last_game_ms = e.last_game_ms;
             s.recording = e.recording;
             s.manual = e.manual;
             s.preset = e.preset.clone();
-            s.fg_exe = win::foreground().map(|f| f.exe).unwrap_or_default();
+            s.fg_exe = fg_exe;
             s.obs = e.obs.is_some();
             s.obs_installed = e.obs_dir.is_some();
-            s.encoder = crate::tools::choose_encoder(&c).to_string();
+            s.encoder = encoder;
             s.error = e.error.clone();
         }
         std::thread::sleep(Duration::from_millis(250));

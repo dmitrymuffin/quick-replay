@@ -472,10 +472,9 @@ fn main() {
     let status = Arc::new(Mutex::new(Status::default()));
     let activity = Arc::new(Mutex::new(Activity::default()));
     let (tx, rx) = mpsc::channel();
-    {
-        let (cfg, status, activity) = (cfg.clone(), status.clone(), activity.clone());
-        std::thread::spawn(move || engine::run(cfg, status, activity, rx));
-    }
+    // Движок запускается из setup: туда доходит только первый экземпляр программы.
+    // Повторный запуск завершается раньше и не поднимает второй движок рядом с первым.
+    let engine_parts = (cfg.clone(), status.clone(), activity.clone(), rx);
 
     tauri::Builder::default()
         // Повторный запуск не создаёт второй экземпляр, а открывает окно уже работающего.
@@ -567,6 +566,9 @@ fn main() {
             apply_hotkeys(app.handle());
             apply_autostart(app.state::<AppState>().cfg.lock().unwrap().autostart);
 
+            let (e_cfg, e_status, e_activity, e_rx) = engine_parts;
+            std::thread::spawn(move || engine::run(e_cfg, e_status, e_activity, e_rx));
+
             let handle = app.handle().clone();
             std::thread::spawn(move || window_keeper(handle));
 
@@ -580,8 +582,10 @@ fn main() {
             // Пока идёт запись, закрытое окно остаётся в памяти, чтобы повтор открывался мгновенно.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
-                let warm = st.cfg.lock().unwrap().warm_window;
-                let recording = st.status.lock().unwrap().recording;
+                // Этот обработчик работает в главном потоке окна и не должен ничего ждать:
+                // если блокировка занята, окно просто закрывается.
+                let warm = st.cfg.try_lock().map(|c| c.warm_window).unwrap_or(false);
+                let recording = st.status.try_lock().map(|s| s.recording).unwrap_or(false);
                 if warm && recording {
                     let _ = window.hide();
                     // Скрытое окно останавливает воспроизведение и опросы.

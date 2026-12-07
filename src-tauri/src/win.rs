@@ -68,8 +68,13 @@ pub fn foreground() -> Option<Fg> {
             return None;
         }
         let exe = exe_of(hwnd);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let mut t = [0u16; 512];
-        let n = GetWindowTextW(hwnd, &mut t).max(0) as usize;
+        // Заголовок собственного окна не спрашиваем: для окна своего процесса Windows
+        // выполняет этот запрос через его главный поток, и если тот в это время ждёт
+        // движок, оба зависают навсегда. Так программа зависала, когда на неё смотрели.
+        let n = if pid == std::process::id() { 0 } else { GetWindowTextW(hwnd, &mut t).max(0) as usize };
         let mut c = [0u16; 256];
         let m = GetClassNameW(hwnd, &mut c).max(0) as usize;
         let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
