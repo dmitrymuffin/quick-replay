@@ -245,6 +245,20 @@ fn pause_hotkeys(handle: AppHandle, on: bool) {
     }
 }
 
+/// Запущенные программы для выбора игры в настройках: имя файла и заголовок окна.
+#[tauri::command(async)]
+fn list_programs() -> Vec<(String, String)> {
+    const SKIP: [&str; 9] = [
+        "explorer.exe", "obs64.exe", "applicationframehost.exe", "textinputhost.exe",
+        "systemsettings.exe", "shellexperiencehost.exe", "searchhost.exe",
+        "startmenuexperiencehost.exe", "lockapp.exe",
+    ];
+    let mut list: Vec<(String, String)> =
+        win::open_programs().into_iter().filter(|(exe, _)| !SKIP.contains(&exe.as_str())).collect();
+    list.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    list
+}
+
 /// Показывает файл журнала в проводнике.
 #[tauri::command(async)]
 fn reveal_log() {
@@ -504,6 +518,7 @@ fn main() {
             take_replay,
             install_obs,
             pick_folder,
+            list_programs,
             reveal_log,
             pause_hotkeys,
             install_ffmpeg,

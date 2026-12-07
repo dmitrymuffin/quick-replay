@@ -8,10 +8,12 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
+    FindWindowExW, GetClassNameW, GetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, ShowWindow, MB_ICONHAND, MB_OK, SM_CXSCREEN,
     SM_CYSCREEN, SW_SHOWNOACTIVATE,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
@@ -28,20 +30,49 @@ pub struct Fg {
 }
 
 /// Имя исполняемого файла окна в нижнем регистре.
-unsafe fn exe_of(hwnd: HWND) -> String {
+/// Полный путь к исполняемому файлу окна.
+unsafe fn exe_path_of(hwnd: HWND) -> String {
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    let mut exe = String::new();
+    let mut full = String::new();
     if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
-            let full = String::from_utf16_lossy(&buf[..len as usize]);
-            exe = full.rsplit('\\').next().unwrap_or("").to_lowercase();
+            full = String::from_utf16_lossy(&buf[..len as usize]);
         }
         let _ = CloseHandle(h);
     }
-    exe
+    full
+}
+
+unsafe fn exe_of(hwnd: HWND) -> String {
+    exe_path_of(hwnd).rsplit('\\').next().unwrap_or("").to_lowercase()
+}
+
+/// Название программы из сведений о версии её файла ("Описание файла" в свойствах).
+unsafe fn file_description(path: &str) -> Option<String> {
+    let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    let size = GetFileVersionInfoSizeW(PCWSTR(wide.as_ptr()), None);
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    GetFileVersionInfoW(PCWSTR(wide.as_ptr()), None, size, data.as_mut_ptr() as *mut _).ok()?;
+    let query = |sub: &str| -> Option<(*const u16, usize)> {
+        let key: Vec<u16> = sub.encode_utf16().chain(Some(0)).collect();
+        let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        let ok = VerQueryValueW(data.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool();
+        (ok && !ptr.is_null() && len > 0).then_some((ptr as *const u16, len as usize))
+    };
+    // Язык и кодовая страница, под которыми записаны строки.
+    let (tr, _) = query("\\VarFileInfo\\Translation")?;
+    let (lang, cp) = (*tr, *tr.add(1));
+    let (text, len) = query(&format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription"))?;
+    let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+    let s = s.trim_end_matches('\0').trim().to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 /// Есть ли у процесса с таким именем видимое окно (например, открыт ли интерфейс OBS).
@@ -59,6 +90,47 @@ pub fn has_visible_window(exe: &str) -> bool {
         }
         false
     }
+}
+
+/// Программы с открытыми окнами: (имя файла, название). По одной записи на программу.
+/// Служебные и невидимые окна пропускаются, окна самой программы тоже.
+pub fn open_programs() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    unsafe {
+        let me = std::process::id();
+        let mut cur = FindWindowExW(None, None, PCWSTR::null(), PCWSTR::null());
+        while let Ok(hwnd) = cur {
+            if hwnd.0.is_null() {
+                break;
+            }
+            cur = FindWindowExW(None, Some(hwnd), PCWSTR::null(), PCWSTR::null());
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == me || !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            // Окна-инструменты и скрытые системой окна магазина приложений не считаются.
+            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked != 0 {
+                continue;
+            }
+            let mut t = [0u16; 256];
+            let n = GetWindowTextW(hwnd, &mut t).max(0) as usize;
+            let title = String::from_utf16_lossy(&t[..n]).trim().to_string();
+            let path = exe_path_of(hwnd);
+            let exe = path.rsplit('\\').next().unwrap_or("").to_lowercase();
+            if title.is_empty() || exe.is_empty() || out.iter().any(|(e, _)| *e == exe) {
+                continue;
+            }
+            // Название берётся из файла программы; если его там нет — из заголовка окна.
+            out.push((exe, file_description(&path).unwrap_or(title)));
+        }
+    }
+    out
 }
 
 pub fn foreground() -> Option<Fg> {

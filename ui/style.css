@@ -137,3 +137,4 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 #dlg #setNav button { background: transparent; }
 #dlg #setNav button:hover { background: #2f323d; }
 #dlg #setNav button.on { background: #284cb8; }
+#dlg #addGame { width: auto; max-width: 100%; margin-top: 4px; }

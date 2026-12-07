@@ -669,6 +669,7 @@ function presetRow(p) {
 function showTab(name) {
   for (const b of $('setNav').children) b.classList.toggle('on', b.dataset.tab === name);
   for (const s of $('form').querySelectorAll('section')) s.hidden = s.dataset.tab !== name;
+  if (name === 'games') fillAddGame();
 }
 $('setNav').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
 
@@ -707,16 +708,34 @@ $('btnSettings').onclick = async () => {
   const rates = [30, 60].includes(cfg.fps) ? [30, 60] : [30, 60, cfg.fps];
   fillSelect(field('fps'), rates.map((v) => [v, String(v)]), cfg.fps);
   $('presets').replaceChildren(...cfg.presets.map(presetRow));
+  fillAddGame();
   showTab('general');
   // Пока открыты настройки, глобальные клавиши отключены, чтобы их можно было ввести заново.
   invoke('pause_hotkeys', { on: true });
   $('dlg').showModal();
 };
 $('dlg').addEventListener('close', () => invoke('pause_hotkeys', { on: false }));
-$('btnAddPreset').onclick = () => {
-  const row = presetRow({ enabled: true, name: '', exe: [], source: 'display', monitor: 'follow', fixed_monitor: 0 });
+// Игра добавляется выбором из запущенных сейчас программ; последний пункт — ввод вручную.
+async function fillAddGame() {
+  const have = new Set([...$('presets').children].flatMap((row) =>
+    row.querySelector('[data-k="exe"]').value.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)));
+  let programs = [];
+  try { programs = await invoke('list_programs'); } catch (e) { /* список останется пустым */ }
+  const short = (t) => (t.length > 44 ? t.slice(0, 43) + '…' : t);
+  fillSelect($('addGame'), [['', 'Добавить игру…'],
+    ...programs.filter(([exe]) => !have.has(exe)).map(([exe, title]) => [exe, short(title) + '  ·  ' + exe]),
+    ['*', 'Другая: ввести вручную']], '');
+  $('addGame').programs = programs;
+}
+$('addGame').onchange = () => {
+  const exe = $('addGame').value;
+  if (!exe) return;
+  const found = ($('addGame').programs || []).find(([e]) => e === exe);
+  const row = presetRow({ enabled: true, name: found ? found[1].slice(0, 40) : '', exe: found ? [exe] : [],
+    source: 'display', monitor: 'follow', fixed_monitor: 0 });
   $('presets').appendChild(row);
-  row.querySelector('[data-k="name"]').focus();
+  if (!found) row.querySelector('[data-k="name"]').focus();
+  fillAddGame();
 };
 $('btnCancel').onclick = () => $('dlg').close();
 $('btnLog').onclick = () => invoke('reveal_log');
