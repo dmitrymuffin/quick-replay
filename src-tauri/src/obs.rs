@@ -691,10 +691,17 @@ fn parse_origin(name: &str) -> Option<(i32, i32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
+/// Основной монитор из настроек. Его задаёт движок.
+pub static MAIN_MONITOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 pub fn show_display(obs: &mut Obs, origin: Option<(i32, i32)>, index: usize) -> Result<()> {
     let mons = monitors(obs)?;
+    // Запасной вариант, когда монитор игры в списке OBS не нашёлся: основной из настроек.
+    let main = MAIN_MONITOR.lock().unwrap().clone();
+    let main_origin = crate::win::monitors().into_iter().find(|m| m.id == main).map(|m| (m.x, m.y));
     let pick = origin
         .and_then(|o| mons.iter().find(|m| m.0 == Some(o)))
+        .or_else(|| if origin.is_some() || index == 0 { main_origin.and_then(|o| mons.iter().find(|m| m.0 == Some(o))) } else { None })
         .or_else(|| mons.get(index))
         .or_else(|| mons.first())
         .ok_or_else(|| anyhow!("OBS не видит ни одного монитора"))?;

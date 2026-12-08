@@ -37,6 +37,7 @@ const EN = {
   'Папка записи': 'Recording folder', 'Папка клипов': 'Clips folder', 'Обзор': 'Browse', 'Место под записи, ГБ': 'Space for recordings, GB',
   'Запись после выхода из игры, с': 'Keep recording after leaving the game, s', 'Качество': 'Quality', 'Кадров в секунду': 'Frames per second',
   'Кодировщик': 'Encoder', 'Процессор': 'CPU', 'Записывать микрофон': 'Record microphone',
+  'Монитор ': 'Monitor ', 'основной': 'main', 'Записывать с этого монитора': 'Record from this monitor',
   'Экономное · 3 ГБ/час': 'Low · 3 GB/hour', 'Среднее · 4,5 ГБ/час': 'Medium · 4.5 GB/hour', 'Обычное · 6 ГБ/час': 'Normal · 6 GB/hour', 'Высокое · 12 ГБ/час': 'High · 12 GB/hour',
   'Своё · ': 'Custom · ', ' кбит/с': ' kbps',
   'Игра': 'Game', 'Файл программы': 'Program file', 'Запущенные сейчас программы': 'Programs running now',

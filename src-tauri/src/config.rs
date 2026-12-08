@@ -76,6 +76,10 @@ pub struct Config {
     pub replay_other_monitor: bool,
     /// Процессы, которые не прерывают запись, когда на них уходит фокус.
     pub friends: Vec<String>,
+    /// Мониторы, с которых писать нельзя (имена в Windows). Пока игра на таком мониторе, записи нет.
+    pub monitors_off: Vec<String>,
+    /// Основной монитор: пишется, когда монитор игры определить не удалось. Пусто — основной в Windows.
+    pub main_monitor: String,
     pub presets: Vec<Preset>,
 }
 
@@ -115,6 +119,8 @@ impl Default for Config {
             save_last_s: 30.0,
             replay_no_focus: true,
             replay_other_monitor: true,
+            monitors_off: vec![],
+            main_monitor: String::new(),
             friends: vec!["eve-o preview.exe".into()],
             presets: vec![
                 Preset {

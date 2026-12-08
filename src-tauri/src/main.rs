@@ -101,6 +101,17 @@ fn load_marks() -> Vec<i64> {
         .unwrap_or_default()
 }
 
+/// Мониторы для настроек.
+#[tauri::command(async)]
+fn list_monitors() -> Vec<win::Mon> {
+    let mut list = win::monitors();
+    // Для проверки окна настроек на машине с одним монитором.
+    if std::env::var("QUICK_REPLAY_FAKE_MONITOR").is_ok() {
+        list.push(win::Mon { id: r"\\.\DISPLAY9".into(), x: 9999, y: 0, w: 1920, h: 1080, primary: false });
+    }
+    list
+}
+
 /// Ставит метку в выбранный момент или убирает её. Вызывается правой кнопкой по таймлайну.
 #[tauri::command(async)]
 fn set_mark(app: State<AppState>, ms: i64, add: bool) -> Vec<i64> {
@@ -634,6 +645,7 @@ fn main() {
             reveal_log,
             list_clips,
             set_mark,
+            list_monitors,
             open_clip,
             delete_clip,
             pause_hotkeys,

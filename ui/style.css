@@ -175,3 +175,9 @@ select#clipSize { padding: 5px 6px; width: auto; }
 #winBox[hidden] { display: none; }
 #winBox button { width: 26px; padding: 5px 0; }
 select#winFilter { padding: 5px 6px; max-width: 170px; width: auto; }
+
+/* ---------- мониторы в настройках ---------- */
+.row.mon > div { display: flex; align-items: center; gap: 14px; }
+.row.mon label { display: flex; align-items: center; gap: 5px; color: #b9bcc6; }
+.row.mon label { flex-direction: row; white-space: nowrap; }
+.row.mon input { width: auto; flex: none; margin: 0; }

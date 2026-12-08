@@ -1,7 +1,9 @@
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -33,6 +35,58 @@ pub struct Fg {
     pub class: String,
     /// Левый верхний угол монитора, на котором находится окно.
     pub mon: (i32, i32),
+    /// Имя этого монитора в Windows, например \\.\DISPLAY1.
+    pub mon_id: String,
+}
+
+/// Монитор, подключённый к компьютеру.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Mon {
+    /// Имя в Windows, например \\.\DISPLAY1. По нему монитор запоминается в настройках.
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Основной монитор Windows.
+    pub primary: bool,
+}
+
+unsafe fn mon_info(hm: HMONITOR) -> Option<Mon> {
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !GetMonitorInfoW(hm, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+        return None;
+    }
+    let n = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
+    let r = mi.monitorInfo.rcMonitor;
+    Some(Mon {
+        id: String::from_utf16_lossy(&mi.szDevice[..n]),
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+        // Флаг MONITORINFOF_PRIMARY.
+        primary: mi.monitorInfo.dwFlags & 1 != 0,
+    })
+}
+
+unsafe extern "system" fn mon_enum(hm: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    let out = &mut *(data.0 as *mut Vec<Mon>);
+    if let Some(m) = mon_info(hm) {
+        out.push(m);
+    }
+    BOOL(1)
+}
+
+/// Все мониторы, основной первым, остальные слева направо.
+pub fn monitors() -> Vec<Mon> {
+    let mut out: Vec<Mon> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(mon_enum), LPARAM(&mut out as *mut Vec<Mon> as isize));
+    }
+    out.sort_by_key(|m| (!m.primary, m.x, m.y));
+    out
 }
 
 /// Имя исполняемого файла окна в нижнем регистре.
@@ -180,17 +234,14 @@ pub fn foreground() -> Option<Fg> {
         let mut c = [0u16; 256];
         let m = GetClassNameW(hwnd, &mut c).max(0) as usize;
         let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let _ = GetMonitorInfoW(hm, &mut mi);
+        let mon = mon_info(hm);
         Some(Fg {
             hwnd: hwnd.0 as isize,
             exe,
             title: String::from_utf16_lossy(&t[..n]),
             class: String::from_utf16_lossy(&c[..m]),
-            mon: (mi.rcMonitor.left, mi.rcMonitor.top),
+            mon: mon.as_ref().map(|m| (m.x, m.y)).unwrap_or((0, 0)),
+            mon_id: mon.map(|m| m.id).unwrap_or_default(),
         })
     }
 }

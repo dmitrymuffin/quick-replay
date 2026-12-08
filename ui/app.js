@@ -825,12 +825,47 @@ for (const input of $('form').querySelectorAll('input.key')) {
   });
 }
 
+// Мониторы показываются, только когда их несколько. С основного пишется всегда.
+async function fillMonitors() {
+  let list = [];
+  try { list = await invoke('list_monitors'); } catch (e) { /* блок останется пустым */ }
+  if (list.length < 2) { $('monitors').replaceChildren(); return; }
+  const main = list.some((m) => m.id === cfg.main_monitor) ? cfg.main_monitor : (list.find((m) => m.primary) || list[0]).id;
+  $('monitors').replaceChildren(...list.map((m, i) => {
+    const row = document.createElement('div');
+    row.className = 'row mon';
+    row.dataset.id = m.id;
+    const name = document.createElement('span');
+    name.textContent = t('Монитор ') + (i + 1) + ' · ' + m.w + '×' + m.h;
+    const box = document.createElement('div');
+    const lab = document.createElement('label');
+    const radio = Object.assign(document.createElement('input'), { type: 'radio', name: 'main_monitor', checked: m.id === main });
+    radio.dataset.k = 'main';
+    lab.append(radio, ' ' + t('основной'));
+    const on = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !(cfg.monitors_off || []).includes(m.id), title: t('Записывать с этого монитора') });
+    on.dataset.k = 'on';
+    box.append(lab, on);
+    row.append(name, box);
+    return row;
+  }));
+  const sync = () => {
+    for (const row of $('monitors').children) {
+      const on = row.querySelector('[data-k="on"]'), isMain = row.querySelector('[data-k="main"]').checked;
+      if (isMain) on.checked = true;
+      on.disabled = isMain;
+    }
+  };
+  $('monitors').onchange = sync;
+  sync();
+}
+
 $('btnSettings').onclick = async () => {
   cfg = await invoke('get_config');
   for (const k of [...NUMBERS, ...TEXTS]) field(k).value = cfg[k];
   field('autostart').checked = cfg.autostart;
   field('lang').value = cfg.lang || 'auto';
   field('mic').checked = !cfg.mute_mic;
+  await fillMonitors();
   const quality = QUALITY.some(([v]) => v === cfg.bitrate_kbps) ? QUALITY
     : [...QUALITY, [cfg.bitrate_kbps, t('Своё · ') + cfg.bitrate_kbps + t(' кбит/с')]];
   fillSelect(field('quality'), quality, cfg.bitrate_kbps);
@@ -876,6 +911,11 @@ $('btnApply').onclick = async () => {
   next.autostart = field('autostart').checked;
   next.lang = field('lang').value;
   next.mute_mic = !field('mic').checked;
+  const monRows = [...$('monitors').children];
+  if (monRows.length) {
+    next.monitors_off = monRows.filter((r) => !r.querySelector('[data-k="on"]').checked).map((r) => r.dataset.id);
+    next.main_monitor = (monRows.find((r) => r.querySelector('[data-k="main"]').checked) || monRows[0]).dataset.id;
+  }
   next.bitrate_kbps = +field('quality').value;
   next.fps = +field('fps').value;
   next.presets = [...$('presets').children].map((row) => {

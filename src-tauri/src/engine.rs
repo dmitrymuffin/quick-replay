@@ -596,7 +596,15 @@ impl Engine {
         let matched = c
             .presets
             .iter()
-            .find(|p| p.enabled && !fg.exe.is_empty() && p.exe.iter().any(|e| *e == fg.exe));
+            .find(|p| p.enabled && !fg.exe.is_empty() && p.exe.iter().any(|e| *e == fg.exe))
+            // Игра на мониторе, с которого писать запрещено, считается неактивной.
+            .filter(|_| !c.monitors_off.iter().any(|m| *m == fg.mon_id));
+        {
+            let mut main = obs::MAIN_MONITOR.lock().unwrap();
+            if *main != c.main_monitor {
+                *main = c.main_monitor.clone();
+            }
+        }
 
         // Пока игры на переднем плане нет, OBS не трогаем: он может быть занят пользователем.
         // Запуск OBS и переключение на наш профиль начинаются, когда игра из пресета
