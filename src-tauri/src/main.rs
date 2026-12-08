@@ -101,6 +101,19 @@ fn load_marks() -> Vec<i64> {
         .unwrap_or_default()
 }
 
+/// Ставит метку в выбранный момент или убирает её. Вызывается правой кнопкой по таймлайну.
+#[tauri::command(async)]
+fn set_mark(app: State<AppState>, ms: i64, add: bool) -> Vec<i64> {
+    let mut m = app.marks.lock().unwrap();
+    m.retain(|t| *t != ms);
+    if add {
+        m.push(ms);
+        m.sort();
+    }
+    let _ = std::fs::write(marks_path(), serde_json::to_string(&*m).unwrap_or_default());
+    m.clone()
+}
+
 #[derive(Serialize)]
 struct Marks {
     /// Сеансы записи: начало, конец, название игры.
@@ -620,6 +633,7 @@ fn main() {
             list_programs,
             reveal_log,
             list_clips,
+            set_mark,
             open_clip,
             delete_clip,
             pause_hotkeys,

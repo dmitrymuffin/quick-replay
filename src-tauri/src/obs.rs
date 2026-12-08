@@ -21,6 +21,7 @@ pub const SCENE_IDLE: &str = "Replay Idle";
 pub const IN_MONITOR: &str = "Replay Monitor";
 pub const IN_GAME: &str = "Replay Game Capture";
 pub const IN_AUDIO: &str = "Replay Desktop Audio";
+pub const IN_MIC: &str = "Replay Mic";
 
 pub struct Obs {
     ws: WebSocket<TcpStream>,
@@ -574,8 +575,38 @@ pub fn setup(obs: &mut Obs, c: &Config, encoder: &str) -> Result<()> {
             }
         }
     }
+    // Микрофон. В нашей коллекции сцен общего микрофона OBS обычно нет, поэтому источник свой.
+    // Когда запись микрофона выключена, источник удаляется: иначе OBS держит микрофон открытым.
     if let Some(mic) = sp["mic1"].as_str() {
         obs.call("SetInputMute", json!({ "inputName": mic, "inputMuted": c.mute_mic }))?;
+    } else {
+        let inputs = names(&obs.call("GetInputList", json!({}))?["inputs"], "inputName");
+        let exists = inputs.iter().any(|i| i == IN_MIC);
+        if c.mute_mic {
+            if exists {
+                obs.call("RemoveInput", json!({ "inputName": IN_MIC }))?;
+            }
+        } else {
+            if !exists {
+                obs.call(
+                    "CreateInput",
+                    json!({
+                        "sceneName": SCENE_DISPLAY, "inputName": IN_MIC,
+                        "inputKind": "wasapi_input_capture",
+                        "inputSettings": { "device_id": "default" }
+                    }),
+                )?;
+            }
+            for scene in [SCENE_DISPLAY, SCENE_GAME] {
+                let has = obs
+                    .call("GetSceneItemId", json!({ "sceneName": scene, "sourceName": IN_MIC }))
+                    .is_ok();
+                if !has {
+                    obs.call("CreateSceneItem", json!({ "sceneName": scene, "sourceName": IN_MIC }))?;
+                }
+            }
+            obs.call("SetInputMute", json!({ "inputName": IN_MIC, "inputMuted": false }))?;
+        }
     }
 
     let scenes = names(&obs.call("GetSceneList", json!({}))?["scenes"], "sceneName");

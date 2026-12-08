@@ -348,7 +348,7 @@ function draw() {
     cx.fillRect(x, bot - 7, 1, 7);
     lastTick = x;
   }
-  // Метки, поставленные горячей клавишей.
+  // Метки: горячей клавишей в игре или правой кнопкой по таймлайну.
   cx.fillStyle = '#ff6b9d';
   for (const m of marks.marks) {
     if (!segs.length || m < segs[0].start_ms || m > segs[segs.length - 1].end_ms) continue;
@@ -409,6 +409,16 @@ window.addEventListener('mousemove', (e) => {
   else { inMs = vToMs(Math.min(drag.sel, v)); outMs = vToMs(Math.max(drag.sel, v)); draw(); }
 });
 window.addEventListener('mouseup', () => { drag = null; });
+// Правая кнопка ставит метку в этом месте, а по готовой метке убирает её.
+cv.addEventListener('contextmenu', async (e) => {
+  if (!segs.length) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  const xOf = (m) => ((msToV(m) - view.a) / (view.b - view.a)) * r.width;
+  const near = marks.marks.find((m) => Math.abs(xOf(m) - x) <= 6);
+  const ms = near !== undefined ? near : Math.round(vToMs(Math.min(Math.max(xToV(e), 0), total)));
+  try { marks.marks = await invoke('set_mark', { ms, add: near === undefined }); draw(); }
+  catch (err) { toast('' + err, true); }
+});
 cv.addEventListener('mousemove', (e) => {
   if (drag || !segs.length) return;
   const ms = vToMs(Math.min(Math.max(xToV(e), 0), total));
