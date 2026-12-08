@@ -28,9 +28,19 @@ pub struct Activity {
     pub sessions: Vec<(i64, i64, String)>,
     /// Текущий сеанс записи: начало и название.
     pub open_session: Option<(i64, String)>,
+    /// Смены активного окна игры во время записи: момент и заголовок окна.
+    pub switches: Vec<(i64, String)>,
     pub inactive: Vec<(i64, i64)>,
     /// Начало текущего незакрытого отрезка.
     pub open: Option<i64>,
+}
+
+fn switches_path() -> std::path::PathBuf {
+    crate::config::path().with_file_name("switches.json")
+}
+
+fn load_switches() -> Vec<(i64, String)> {
+    std::fs::read_to_string(switches_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 fn sessions_path() -> std::path::PathBuf {
@@ -168,6 +178,8 @@ struct Engine {
     retry_at: Option<Instant>,
     /// Сколько раз подряд OBS принял команду старта, но запись не началась.
     start_fails: u8,
+    /// Заголовок окна игры, которое было активным в прошлый раз.
+    last_title: String,
     manual_pending: Option<Instant>,
     idle_since: Option<Instant>,
     last_evict: Option<Instant>,
@@ -206,6 +218,9 @@ impl Engine {
                 // Запись могла остаться от прошлого запуска приложения. Запись, которую
                 // пользователь ведёт сам в своём профиле, своей не считаем и не трогаем.
                 self.recording = obs::is_ours(&mut o) && o.recording().unwrap_or(false);
+                if self.recording && self.preset.is_none() {
+                    self.preset = Some("Запись".into());
+                }
                 self.obs = Some(o);
                 Ok(())
             }
@@ -387,6 +402,7 @@ impl Engine {
         self.start_fails = 0;
         crate::tools::log(&format!("запись начата: {name}, кодировщик {}", self.encoder));
         self.recording = true;
+        self.last_title.clear();
         self.open_session(name);
         self.preset = Some(name.to_string());
         self.target = Some(t.clone());
@@ -534,7 +550,9 @@ impl Engine {
         // Старше двух недель не храним: кэш записи столько не живёт.
         let oldest = end - 14 * 24 * 3_600_000;
         a.sessions.retain(|s| s.1 >= oldest);
+        a.switches.retain(|s| s.0 >= oldest);
         let _ = std::fs::write(sessions_path(), serde_json::to_string(&a.sessions).unwrap_or_default());
+        let _ = std::fs::write(switches_path(), serde_json::to_string(&a.switches).unwrap_or_default());
     }
 
     fn close_inactive(&mut self, end: i64) {
@@ -689,6 +707,22 @@ impl Engine {
             }
         }
 
+        // Смена окна внутри игры (например, другой клиент EVE) запоминается для таймлайна.
+        if self.recording && matched.is_some() && !fg.title.is_empty() && fg.title != self.last_title {
+            let ms = now_ms();
+            let mut a = self.activity.lock().unwrap();
+            // Заголовок, который меняется чаще раза в секунду (счётчик кадров), не копим.
+            if a.switches.last().map(|s| ms - s.0 > 1000).unwrap_or(true) {
+                a.switches.push((ms, fg.title.clone()));
+                let n = a.switches.len();
+                if n > 3000 {
+                    a.switches.drain(..n - 3000);
+                }
+            }
+            drop(a);
+            self.last_title = fg.title.clone();
+        }
+
         self.track_activity(matched.is_some());
 
         // Отложенная ручная запись: ждём до минуты, пока OBS запустится и настроится.
@@ -809,12 +843,14 @@ pub fn run(
         inactive_since: None,
         retry_at: None,
         start_fails: 0,
+        last_title: String::new(),
         manual_pending: None,
         idle_since: None,
         last_evict: None,
         error: None,
     };
     e.activity.lock().unwrap().sessions = load_sessions();
+    e.activity.lock().unwrap().switches = load_switches();
     {
         let c = cfg.lock().unwrap().clone();
         let (dir, old) = obs::usable_dir(&c.obs_dir);
@@ -870,6 +906,23 @@ pub fn run(
         }
         e.tick(&c);
 
+        // Пометка о перегрузке живёт неделю: потом кодировщику даётся ещё один шанс.
+        if !c.overloaded.is_empty() && !e.recording {
+            let now = now_ms();
+            if c.overloaded_since_ms == 0 || now - c.overloaded_since_ms > 7 * 24 * 3_600_000 {
+                let mut g = cfg.lock().unwrap();
+                if g.overloaded_since_ms == 0 {
+                    g.overloaded_since_ms = now;
+                } else {
+                    crate::tools::log(&format!("пометка о перегрузке снята: {:?}", g.overloaded));
+                    g.overloaded.clear();
+                    g.overloaded_since_ms = 0;
+                    e.setup_ok = false;
+                }
+                let _ = crate::config::save(&g);
+            }
+        }
+
         // Кодировщик не успевает за игрой: запоминаем это и перезапускаем запись на другом
         // кодировщике (или на облегчённых настройках, если заменить нечем).
         if e.encoder_overloaded() {
@@ -877,6 +930,7 @@ pub fn run(
             let mut g = cfg.lock().unwrap();
             if !g.overloaded.contains(&kind) {
                 g.overloaded.push(kind.clone());
+                g.overloaded_since_ms = now_ms();
                 let _ = crate::config::save(&g);
                 let next = crate::tools::choose_encoder(&g);
                 crate::tools::log(&format!("кодировщик {kind} перегружен, запись перезапускается на {next}"));

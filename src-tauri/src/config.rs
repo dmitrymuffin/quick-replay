@@ -53,6 +53,9 @@ pub struct Config {
     pub verified_encoder: String,
     /// Кодировщики, которые на этой машине не успевали за игрой. Заполняет сама программа.
     pub overloaded: Vec<String>,
+    /// Когда список перегруженных был заполнен (мс Unix). Через неделю он сбрасывается,
+    /// чтобы разовая перегрузка не исключала кодировщик навсегда.
+    pub overloaded_since_ms: i64,
     /// На сколько секунд назад от последнего момента игры ставить курсор повтора.
     pub rewind_s: f64,
     /// На сколько секунд перематывают кнопки и стрелки.
@@ -99,6 +102,7 @@ impl Default for Config {
             autostart: true,
             verified_encoder: String::new(),
             overloaded: vec![],
+            overloaded_since_ms: 0,
             rewind_s: 5.0,
             skip_s: 5.0,
             warm_window: true,

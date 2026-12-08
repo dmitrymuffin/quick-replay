@@ -50,7 +50,16 @@ impl AppState {
         let dir = self.cfg.lock().unwrap().cache_dir.clone();
         let recording = self.status.lock().unwrap().recording;
         let known = self.probe.lock().unwrap().len();
-        let list = segments::list(&dir, &self.probe, recording);
+        // Сеансы записи нужны, чтобы понять, какие сегменты шли подряд.
+        let sessions: Vec<(i64, i64)> = {
+            let a = self.activity.lock().unwrap();
+            let mut v: Vec<(i64, i64)> = a.sessions.iter().map(|s| (s.0, s.1)).collect();
+            if let Some((start, _)) = &a.open_session {
+                v.push((*start, now_ms()));
+            }
+            v
+        };
+        let list = segments::list(&dir, &self.probe, recording, &sessions);
         // Измеренные длительности сохраняются, чтобы после перезапуска таймлайн строился сразу.
         if self.probe.lock().unwrap().len() != known {
             segments::save_probe_cache(&self.probe, &list);
@@ -80,6 +89,8 @@ fn load_marks() -> Vec<i64> {
 struct Marks {
     /// Сеансы записи: начало, конец, название игры.
     sessions: Vec<(i64, i64, String)>,
+    /// Смены активного окна игры: момент и заголовок.
+    switches: Vec<(i64, String)>,
     inactive: Vec<(i64, i64)>,
     marks: Vec<i64>,
 }
@@ -148,6 +159,7 @@ fn set_config(handle: AppHandle, app: State<AppState>, cfg: Config) -> Result<Co
         let cur = app.cfg.lock().unwrap();
         cfg.verified_encoder = cur.verified_encoder.clone();
         cfg.overloaded = cur.overloaded.clone();
+        cfg.overloaded_since_ms = cur.overloaded_since_ms;
     }
     config::save(&cfg).map_err(|e| e.to_string())?;
     *app.cfg.lock().unwrap() = cfg.clone();
@@ -174,9 +186,14 @@ fn set_manual(app: State<AppState>, on: bool) {
 }
 
 #[tauri::command(async)]
-fn export_clip(app: State<AppState>, start_ms: i64, end_ms: i64) -> Result<String, String> {
+fn export_clip(app: State<AppState>, start_ms: i64, end_ms: i64, max_mb: Option<f64>) -> Result<String, String> {
     let clips = app.cfg.lock().unwrap().clips_dir.clone();
-    segments::export(&app.segments(), start_ms, end_ms, &clips).map_err(|e| e.to_string())
+    // Для сжатия готового файла берётся самый быстрый из рабочих кодировщиков. Пометка о
+    // перегрузке здесь не учитывается: она про запись в реальном времени рядом с игрой.
+    let encoders: Vec<String> = tools::usable_encoders().into_iter().map(String::from).collect();
+    // max_mb задан — клип сжимается под этот размер, иначе копируется как есть.
+    let compress = max_mb.filter(|m| *m > 0.0).map(|max_mb| segments::Compress { max_mb, encoders: encoders.clone() });
+    segments::export(&app.segments(), start_ms, end_ms, &clips, compress).map_err(|e| e.to_string())
 }
 
 /// Неигровые отрезки записи и метки для таймлайна.
@@ -191,7 +208,7 @@ fn get_marks(app: State<AppState>) -> Marks {
     if let Some((start, name)) = &a.open_session {
         sessions.push((*start, now_ms(), name.clone()));
     }
-    Marks { sessions, inactive, marks: app.marks.lock().unwrap().clone() }
+    Marks { sessions, switches: a.switches.clone(), inactive, marks: app.marks.lock().unwrap().clone() }
 }
 
 /// Отдаёт окну момент повтора, запрошенный горячей клавишей.
@@ -466,7 +483,7 @@ fn run_hotkey(app: AppHandle, act: u8) {
                 std::thread::sleep(Duration::from_millis(150));
             };
             let from = now - (c.save_last_s * 1000.0) as i64;
-            win::beep(segments::export(&segs, from, now, &c.clips_dir).is_ok());
+            win::beep(segments::export(&segs, from, now, &c.clips_dir, None).is_ok());
         }
         ACT_MARK => {
             let mut m = st.marks.lock().unwrap();
@@ -485,9 +502,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export") {
         let c = config::load();
-        let segs = segments::list(&c.cache_dir, &Mutex::new(HashMap::new()), false);
+        let segs = segments::list(&c.cache_dir, &Mutex::new(HashMap::new()), false, &[]);
         let num = |i: usize| args.get(i).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-        match segments::export(&segs, num(2), num(3), &c.clips_dir) {
+        match segments::export(&segs, num(2), num(3), &c.clips_dir, None) {
             Ok(p) => println!("{p}"),
             Err(e) => {
                 eprintln!("{e}");

@@ -25,7 +25,8 @@ function rebuild(list) {
   const oldTotal = total;
   let v = 0, prevEnd = null;
   for (const s of list) {
-    s.end_ms = s.start_ms + s.dur * 1000;
+    s.span = s.span || s.dur;
+    s.end_ms = s.start_ms + s.span * 1000;
     s.v = v;
     s.newSession = prevEnd === null || s.start_ms - prevEnd > 3000;
     prevEnd = s.end_ms;
@@ -54,7 +55,7 @@ function locate(ms) {
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
     if (ms < s.start_ms) return { i, off: 0, ms: s.start_ms };
-    if (ms < s.end_ms) return { i, off: (ms - s.start_ms) / 1000, ms };
+    if (ms < s.end_ms) return { i, off: ((ms - s.start_ms) / 1000) * (s.dur / s.span), ms };
   }
   if (!segs.length) return null;
   const i = segs.length - 1;
@@ -62,10 +63,10 @@ function locate(ms) {
 }
 function msToV(ms) {
   const l = locate(ms);
-  return l ? segs[l.i].v + (l.ms - segs[l.i].start_ms) / 1000 : 0;
+  return l ? segs[l.i].v + l.off : 0;
 }
 function vToMs(v) {
-  for (const s of segs) if (v < s.v + s.dur) return s.start_ms + Math.max(0, v - s.v) * 1000;
+  for (const s of segs) if (v < s.v + s.dur) return s.start_ms + Math.max(0, v - s.v) * (s.span / s.dur) * 1000;
   return segs.length ? segs[segs.length - 1].end_ms : 0;
 }
 
@@ -183,7 +184,7 @@ function frame() {
     const i = segByPath(curPath);
     if (i < 0) { setPlaying(false); }
     else {
-      playMs = segs[i].start_ms + v.currentTime * 1000;
+      playMs = segs[i].start_ms + v.currentTime * (segs[i].span / segs[i].dur) * 1000;
       if (stopAtMs !== null && playMs >= stopAtMs) { setPlaying(false); draw(); requestAnimationFrame(frame); return; }
       const next = segs[i + 1];
       if (next && nextPath !== next.path && v.duration - v.currentTime < 10) {
@@ -274,7 +275,7 @@ function draw() {
     const tz = new Date(s.start_ms).getTimezoneOffset() * 60000;
     let t = Math.ceil((s.start_ms - tz) / (step * 1000)) * step * 1000 + tz;
     for (; t < s.end_ms; t += step * 1000) {
-      const x = X(s.v + (t - s.start_ms) / 1000);
+      const x = X(s.v + ((t - s.start_ms) / 1000) * (s.dur / s.span));
       if (x < -40 || x > W + 40) continue;
       cx.fillRect(x, top - 5, 1, 5);
       // Подпись времени пропускается, если наезжает на предыдущую.
@@ -327,6 +328,16 @@ function draw() {
     const x0 = X(msToV(a)), x1 = X(msToV(b));
     if (x1 < 0 || x0 > W || x1 - x0 < 0.5) continue;
     cx.fillRect(x0, top, x1 - x0, bot - top);
+  }
+  // Смены окна игры: короткие штрихи у нижнего края. Название видно при наведении.
+  cx.fillStyle = 'rgba(255, 255, 255, .75)';
+  let lastTick = -Infinity;
+  for (const [m] of marks.switches || []) {
+    if (!segs.length || m < segs[0].start_ms || m > segs[segs.length - 1].end_ms) continue;
+    const x = X(msToV(m));
+    if (x < 0 || x > W || x - lastTick < 4) continue;
+    cx.fillRect(x, bot - 7, 1, 7);
+    lastTick = x;
   }
   // Метки, поставленные горячей клавишей.
   cx.fillStyle = '#ff6b9d';
@@ -389,6 +400,14 @@ window.addEventListener('mousemove', (e) => {
   else { inMs = vToMs(Math.min(drag.sel, v)); outMs = vToMs(Math.max(drag.sel, v)); draw(); }
 });
 window.addEventListener('mouseup', () => { drag = null; });
+cv.addEventListener('mousemove', (e) => {
+  if (drag || !segs.length) return;
+  const ms = vToMs(Math.min(Math.max(xToV(e), 0), total));
+  const list = marks.switches || [];
+  let name = '';
+  for (const [m, title] of list) { if (m > ms) break; name = title; }
+  cv.title = name;
+});
 cv.addEventListener('wheel', (e) => {
   e.preventDefault();
   const w = view.b - view.a;
@@ -440,6 +459,7 @@ document.addEventListener('click', (e) => { const b = e.target.closest('button')
 $('vol').addEventListener('change', () => $('vol').blur());
 $('btnFit').onclick = () => { view = { a: 0, b: Math.max(total, 1) }; draw(); };
 $('btnLatest').onclick = () => toLatest();
+$('clipSize').value = localStorage.getItem('clipSize') || '';
 $('vol').oninput = () => { for (const v of vids) v.volume = +$('vol').value; };
 $('btnPrev').onclick = () => stepFrame(-1);
 $('btnNext').onclick = () => stepFrame(1);
@@ -492,9 +512,13 @@ function toast(text, bad = false, path = null) {
 $('btnSave').onclick = async () => {
   $('btnSave').disabled = true;
   try {
-    const path = await invoke('export_clip', { startMs: Math.round(inMs), endMs: Math.round(outMs) });
+    const maxMb = +$('clipSize').value || null;
+    localStorage.setItem('clipSize', $('clipSize').value);
+    if (maxMb) { $('btnSave').textContent = 'Сжимаю…'; }
+    const path = await invoke('export_clip', { startMs: Math.round(inMs), endMs: Math.round(outMs), maxMb });
     toast('Клип сохранён: ' + path.split('\\').pop(), false, path);
   } catch (e) { toast('Не удалось сохранить клип: ' + e, true); }
+  $('btnSave').textContent = 'Сохранить клип';
   draw();
 };
 
@@ -576,7 +600,7 @@ async function jumpTo(targetMs, waitFresh) {
     while (waitFresh && performance.now() - t0 < 4000) {
       const list = await invoke('list_segments');
       const last = list[list.length - 1];
-      if (last && last.start_ms + last.dur * 1000 >= targetMs - 400) { applyList(list); break; }
+      if (last && last.start_ms + (last.span || last.dur) * 1000 >= targetMs - 400) { applyList(list); break; }
       await sleep(120);
     }
     await refresh(true);
@@ -633,7 +657,9 @@ async function poll() {
   try {
     status = await invoke('get_status');
     $('dot').className = status.recording ? 'rec' : '';
-    $('state').textContent = status.recording ? 'Запись: ' + (status.preset || '') : 'Ожидание';
+    // Запись, подхваченная после перезапуска программы, ещё не знает своей игры.
+    const game = status.preset && status.preset !== 'Запись' ? status.preset : '';
+    $('state').textContent = status.recording ? (game ? 'Запись: ' + game : 'Идёт запись') : 'Ожидание';
     if (!status.error && status.encoder === 'x264') {
       status.error = 'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать';
     }

@@ -156,3 +156,4 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 @keyframes setup-pulse { 50% { opacity: .35; } }
 #setupText { min-height: 18px; color: var(--dim); font-size: 12px; margin-bottom: 14px; }
 #btnSetup { width: 100%; padding: 8px; }
+select#clipSize { padding: 5px 6px; width: auto; }

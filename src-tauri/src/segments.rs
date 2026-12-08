@@ -17,9 +17,20 @@ pub struct Segment {
     pub path: String,
     /// Начало сегмента, миллисекунды Unix.
     pub start_ms: i64,
-    /// Длительность в секундах.
+    /// Длительность видео в секундах.
     pub dur: f64,
+    /// Сколько реального времени покрывает сегмент, в секундах. Обычно равно dur; больше,
+    /// если кодировщик терял кадры и минута видео писалась дольше минуты.
+    pub span: f64,
     pub size: u64,
+}
+
+/// Как сжимать клип при сохранении.
+pub struct Compress {
+    /// Предельный размер файла в мегабайтах.
+    pub max_mb: f64,
+    /// Кодировщики в порядке попыток: "nvenc", "amf", "qsv", "x264".
+    pub encoders: Vec<String>,
 }
 
 /// Длительности уже измеренных файлов: путь -> (размер, секунды).
@@ -102,7 +113,8 @@ fn probe(path: &Path) -> Option<f64> {
 }
 
 /// Готовые сегменты по порядку. Файл, который OBS ещё пишет, пропускается.
-pub fn list(dir: &str, cache: &ProbeCache, recording: bool) -> Vec<Segment> {
+/// `sessions` — сеансы записи (начало, конец): по ним видно, какие сегменты шли подряд.
+pub fn list(dir: &str, cache: &ProbeCache, recording: bool, sessions: &[(i64, i64)]) -> Vec<Segment> {
     let mut entries = scan(dir);
     if recording {
         entries.pop();
@@ -127,7 +139,23 @@ pub fn list(dir: &str, cache: &ProbeCache, recording: bool) -> Vec<Segment> {
             }
         };
         if let Some(dur) = dur {
-            out.push(Segment { path: key, start_ms: e.start_ms, dur, size: e.size });
+            out.push(Segment { path: key, start_ms: e.start_ms, dur, span: dur, size: e.size });
+        }
+    }
+    // Реальное время сегмента. Внутри одного сеанса записи файлы идут вплотную, поэтому
+    // сегмент длится до начала следующего, а последний — до конца сеанса. Так потеря кадров
+    // не превращается на таймлайне в ложные разрывы.
+    let session_of = |ms: i64| sessions.iter().position(|(a, b)| ms >= a - 2500 && ms <= b + 2500);
+    for i in 0..out.len() {
+        let Some(k) = session_of(out[i].start_ms) else { continue };
+        let end = match out.get(i + 1) {
+            Some(next) if session_of(next.start_ms) == Some(k) => next.start_ms,
+            _ => sessions[k].1,
+        };
+        let real = (end - out[i].start_ms) as f64 / 1000.0;
+        // Правка применяется только в разумных пределах: до четырёх длительностей видео.
+        if real > out[i].dur && real <= out[i].dur * 4.0 {
+            out[i].span = real;
         }
     }
     out
@@ -152,15 +180,30 @@ pub fn evict(dir: &str, max_gb: f64, max_hours: f64) {
     }
 }
 
-/// Вырезает отрезок [start_ms, end_ms] без перекодирования и возвращает путь к клипу.
-pub fn export(segs: &[Segment], start_ms: i64, end_ms: i64, clips_dir: &str) -> Result<String> {
+/// Параметры ffmpeg для кодировщика при сжатии клипа.
+fn encoder_args(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr"],
+        "amf" => vec!["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"],
+        "qsv" => vec!["-c:v", "h264_qsv", "-preset", "medium"],
+        _ => vec!["-c:v", "libx264", "-preset", "veryfast"],
+    }
+}
+
+/// Вырезает отрезок [start_ms, end_ms] и возвращает путь к клипу. Без `compress` клип
+/// копируется как есть, с ним — перекодируется так, чтобы уложиться в заданный размер.
+pub fn export(
+    segs: &[Segment],
+    start_ms: i64,
+    end_ms: i64,
+    clips_dir: &str,
+    compress: Option<Compress>,
+) -> Result<String> {
     if end_ms - start_ms < 500 {
         bail!("отрезок слишком короткий");
     }
-    let used: Vec<&Segment> = segs
-        .iter()
-        .filter(|s| s.start_ms < end_ms && s.start_ms + (s.dur * 1000.0) as i64 > start_ms)
-        .collect();
+    let end_of = |s: &Segment| s.start_ms + (s.span * 1000.0) as i64;
+    let used: Vec<&Segment> = segs.iter().filter(|s| s.start_ms < end_ms && end_of(s) > start_ms).collect();
     if used.is_empty() {
         bail!("в этом отрезке нет записи");
     }
@@ -173,13 +216,18 @@ pub fn export(segs: &[Segment], start_ms: i64, end_ms: i64, clips_dir: &str) -> 
     ));
     let mut list = String::new();
     // Границы задаются внутри файлов: разрывы между сессиями в клип не попадают.
+    // Момент реального времени переводится в положение внутри файла с учётом потерянных кадров.
+    let mut seconds = 0.0;
     for s in &used {
+        let at = |ms: i64| ((ms - s.start_ms) as f64 / 1000.0 * (s.dur / s.span)).clamp(0.0, s.dur);
+        let (from, to) = (at(start_ms.max(s.start_ms)), at(end_ms.min(end_of(s))));
+        seconds += (to - from).max(0.0);
         list.push_str(&format!("file '{}'\n", s.path.replace('\\', "/").replace('\'', "'\\''")));
         if start_ms > s.start_ms {
-            list.push_str(&format!("inpoint {:.3}\n", (start_ms - s.start_ms) as f64 / 1000.0));
+            list.push_str(&format!("inpoint {from:.3}\n"));
         }
-        if end_ms < s.start_ms + (s.dur * 1000.0) as i64 {
-            list.push_str(&format!("outpoint {:.3}\n", (end_ms - s.start_ms) as f64 / 1000.0));
+        if end_ms < end_of(s) {
+            list.push_str(&format!("outpoint {to:.3}\n"));
         }
     }
     std::fs::write(&list_path, list)?;
@@ -191,17 +239,64 @@ pub fn export(segs: &[Segment], start_ms: i64, end_ms: i64, clips_dir: &str) -> 
         n += 1;
     }
 
-    let res = Command::new(crate::tools::path("ffmpeg"))
-        .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "concat", "-safe", "0", "-i"])
-        .arg(&list_path)
-        .args(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
-        .arg(&out)
-        .creation_flags(NO_WINDOW)
-        .output();
+    let run = |video: &[String]| {
+        Command::new(crate::tools::path("ffmpeg"))
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "concat", "-safe", "0", "-i"])
+            .arg(&list_path)
+            .args(video)
+            .args(["-movflags", "+faststart"])
+            .arg(&out)
+            .creation_flags(NO_WINDOW)
+            .output()
+    };
+    let res = match &compress {
+        None => run(&["-c", "copy", "-avoid_negative_ts", "make_zero"].map(String::from)),
+        Some(c) => {
+            // Битрейт видео — то, что остаётся от размера после звука, с запасом 6%.
+            const AUDIO_KBPS: f64 = 128.0;
+            let kbps = (c.max_mb * 8192.0 * 0.94 / seconds.max(1.0) - AUDIO_KBPS).floor();
+            if kbps < 300.0 {
+                let _ = std::fs::remove_file(&list_path);
+                bail!("отрезок слишком длинный для {} МБ: выбери размер больше или отрезок короче", c.max_mb);
+            }
+            // При малом битрейте картинка уменьшается, иначе она рассыплется на квадраты.
+            let filter = if kbps < 1500.0 {
+                Some("scale=-2:720,fps=30")
+            } else if kbps < 5000.0 {
+                Some("scale=-2:1080")
+            } else {
+                None
+            };
+            let args_for = |kind: &str| {
+                let mut a: Vec<String> = encoder_args(kind).into_iter().map(String::from).collect();
+                a.extend([
+                    "-b:v".into(), format!("{kbps}k"), "-maxrate".into(), format!("{kbps}k"),
+                    "-bufsize".into(), format!("{}k", kbps * 2.0), "-pix_fmt".into(), "yuv420p".into(),
+                ]);
+                if let Some(f) = filter {
+                    a.extend(["-vf".into(), f.into()]);
+                }
+                a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{AUDIO_KBPS}k")]);
+                a
+            };
+            // Кодировщики пробуются по очереди: аппаратный может быть занят игрой или не
+            // принять такой кадр, тогда берётся следующий, в конце — процессор.
+            let mut last = run(&args_for(c.encoders.first().map(String::as_str).unwrap_or("x264")));
+            for kind in c.encoders.iter().skip(1) {
+                if matches!(&last, Ok(r) if r.status.success() && out.exists()) {
+                    break;
+                }
+                let _ = std::fs::remove_file(&out);
+                last = run(&args_for(kind));
+            }
+            last
+        }
+    };
     let _ = std::fs::remove_file(&list_path);
     let res = res.map_err(|e| anyhow!("не удалось запустить ffmpeg: {e}"))?;
     if !res.status.success() || !out.exists() {
+        let _ = std::fs::remove_file(&out);
         bail!("ffmpeg: {}", String::from_utf8_lossy(&res.stderr).trim());
     }
     Ok(out.to_string_lossy().into_owned())
