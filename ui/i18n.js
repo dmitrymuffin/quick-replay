@@ -1,0 +1,122 @@
+// Язык интерфейса. Тексты в коде и разметке написаны по-русски, здесь лежит их английский перевод.
+// Язык выбирается до первой отрисовки: из настроек (копия лежит в localStorage) или по языку системы.
+const pickLang = (v) => (v === 'ru' || v === 'en' ? v : (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en');
+const LANG = pickLang(localStorage.getItem('lang'));
+
+const EN = {
+  // шапка
+  'Запуск…': 'Starting…', 'До текущего момента': 'Up to now', 'Обновить': 'Update', 'Клипы': 'Clips', 'Настройки': 'Settings',
+  'Закрыть текущий файл записи и показать последние секунды': 'Close the current recording file and show the last seconds',
+  'Записей пока нет. Запись начнётся сама, когда игра из пресета окажется на переднем плане.': 'No recordings yet. Recording starts by itself when a game from the list is in the foreground.',
+  'Запись: ': 'Recording: ', 'Идёт запись': 'Recording', 'Ожидание': 'Idle', 'Нет связи с приложением': 'No connection to the app',
+  'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать': 'No hardware encoder found: recording will run on the CPU and load it',
+  'Обновить до ': 'Update to ', 'Скачиваю обновление, программа перезапустится сама…': 'Downloading the update, the app will restart by itself…',
+  'Не удалось обновить: ': 'Update failed: ',
+  // управление
+  'Назад (стрелка влево)': 'Back (left arrow)', 'Кадр назад (клавиша ,)': 'Previous frame (, key)', 'Пробел': 'Space',
+  'Кадр вперёд (клавиша .)': 'Next frame (. key)', 'Вперёд (стрелка вправо)': 'Forward (right arrow)',
+  'Скорость воспроизведения': 'Playback speed', '0,25×': '0.25×', '0,5×': '0.5×',
+  'Сбросить увеличение (двойной клик по видео)': 'Reset zoom (double-click the video)', 'Увеличение ': 'Zoom ',
+  'Громкость': 'Volume', 'Размер клипа': 'Clip size', 'Оригинал': 'Original',
+  'до 10 МБ': 'up to 10 MB', 'до 25 МБ': 'up to 25 MB', 'до 50 МБ': 'up to 50 MB', 'до 100 МБ': 'up to 100 MB', 'до 500 МБ': 'up to 500 MB',
+  'Сохранить клип': 'Save clip', 'Сжимаю…': 'Compressing…', 'Клип сохранён: ': 'Clip saved: ', 'Не удалось сохранить клип: ': 'Could not save the clip: ',
+  'Сейчас': 'Now', 'Перейти к последнему моменту записи': 'Jump to the latest recorded moment',
+  'Весь таймлайн': 'Whole timeline', 'Показать весь таймлайн': 'Show the whole timeline',
+  'Для клипа зажми Shift, для отмены Esc': 'Hold Shift to make a clip, Esc to cancel', 'Продолжительность клипа: ': 'Clip length: ',
+  'Не удалось открыть сегмент записи': 'Could not open a recording segment', 'Показать в папке': 'Show in folder',
+  ' с': ' s', ' МБ': ' MB', ' ГБ': ' GB', ' из ': ' of ',
+  // окна игры
+  'Все окна': 'All windows', 'К предыдущему отрезку этого окна': 'Previous part with this window', 'К следующему отрезку этого окна': 'Next part with this window',
+  'Найти отрезки, где было активно это окно игры': 'Find the parts where this game window was active',
+  'Записей с этим окном в кэше нет': 'No recordings with this window',
+  // клипы
+  'Клип': 'Clip', 'Открыть': 'Open', 'В корзину': 'Move to Recycle Bin', 'Клипов пока нет': 'No clips yet', 'Папка': 'Folder', 'Закрыть': 'Close',
+  // настройки
+  'Общие': 'General', 'Запись': 'Recording', 'Игры': 'Games', 'Горячие клавиши': 'Hotkeys',
+  'Язык': 'Language', 'Авто': 'Auto', 'Запускать с Windows': 'Start with Windows', 'Повтор: секунд назад': 'Replay: seconds back', 'Шаг перемотки, с': 'Skip step, s',
+  'Папка записи': 'Recording folder', 'Папка клипов': 'Clips folder', 'Обзор': 'Browse', 'Место под записи, ГБ': 'Space for recordings, GB',
+  'Запись после выхода из игры, с': 'Keep recording after leaving the game, s', 'Качество': 'Quality', 'Кадров в секунду': 'Frames per second',
+  'Кодировщик': 'Encoder', 'Процессор': 'CPU', 'Записывать микрофон': 'Record microphone',
+  'Экономное · 3 ГБ/час': 'Low · 3 GB/hour', 'Среднее · 4,5 ГБ/час': 'Medium · 4.5 GB/hour', 'Обычное · 6 ГБ/час': 'Normal · 6 GB/hour', 'Высокое · 12 ГБ/час': 'High · 12 GB/hour',
+  'Своё · ': 'Custom · ', ' кбит/с': ' kbps',
+  'Игра': 'Game', 'Файл программы': 'Program file', 'Запущенные сейчас программы': 'Programs running now',
+  'Записывать эту игру': 'Record this game', 'Название': 'Name', 'Удалить': 'Remove', 'Без названия': 'Untitled',
+  'Добавить игру…': 'Add a game…', 'Другая: ввести вручную': 'Other: type it in',
+  'Мгновенный повтор': 'Instant replay', 'Длина клипа, с': 'Clip length, s', 'Поставить метку': 'Add a mark', 'Нажмите клавиши': 'Press keys',
+  'Журнал': 'Log', 'Показать файл журнала в папке': 'Show the log file in its folder', 'Отмена': 'Cancel', 'ОК': 'OK',
+  'Не удалось сохранить настройки: ': 'Could not save settings: ',
+  // подготовка
+  'Осталось поставить': 'Still to install', '190 МБ': '190 MB', '120 МБ': '120 MB', 'Установить': 'Install', 'Повторить': 'Retry',
+  'Не получилось: ': 'Failed: ', 'OBS Studio: обновить с версии ': 'OBS Studio: update from version ',
+  // названия записей, которые даёт сама программа
+  'Вручную': 'Manual',
+};
+
+// Сообщения, которые приходят от фоновой части. Заменяются по вхождению, длинные раньше коротких.
+const EN_BACK = Object.entries({
+  'Устанавливаю OBS Studio — разрешите в окне Windows': 'Installing OBS Studio: allow it in the Windows prompt',
+  'Ищу последнюю версию OBS': 'Looking for the latest OBS', 'Скачиваю OBS Studio': 'Downloading OBS Studio', 'Проверяю OBS Studio': 'Checking OBS Studio',
+  'Скачиваю ffmpeg': 'Downloading ffmpeg', 'Проверяю ffmpeg': 'Checking ffmpeg', 'Распаковываю ffmpeg': 'Unpacking ffmpeg', 'Начинаю': 'Starting', 'Готово': 'Done',
+  'в OBS выключен websocket: закройте OBS, приложение включит его само': 'websocket is off in OBS: close OBS and the app will turn it on',
+  'идёт запись: обновление можно поставить после её остановки': 'recording is on: update after it stops',
+  'отрезок слишком длинный для': 'the range is too long for', 'МБ: выбери размер больше или отрезок короче': 'MB: pick a bigger size or a shorter range',
+  'установка OBS завершилась, но программа не найдена': 'OBS setup finished but the program was not found',
+  'установка OBS отменена или не удалась': 'OBS setup was cancelled or failed',
+  'контрольная сумма установщика OBS не совпала': 'OBS installer checksum does not match',
+  'контрольная сумма ffmpeg не совпала': 'ffmpeg checksum does not match',
+  'не удалось узнать последнюю версию OBS': 'could not find the latest OBS version',
+  'не удалось запустить установку OBS': 'could not start OBS setup',
+  'не удалось распаковать ffmpeg': 'could not unpack ffmpeg',
+  'не удалось отправить клип в корзину': 'could not move the clip to the Recycle Bin',
+  'это не клип из папки клипов': 'not a clip from the clips folder',
+  'не удалось запустить': 'could not start', 'загрузка не удалась': 'download failed',
+  'GitHub не ответил': 'GitHub did not answer', 'в релизе нет нужного файла': 'the release has no such file', 'нет адреса файла': 'no file address',
+  'OBS Studio не установлен': 'OBS Studio is not installed', 'нет связи с OBS': 'no connection to OBS',
+  'OBS ещё дописывает прошлую запись': 'OBS is still finishing the previous recording',
+  'OBS не начал запись, повторяю': 'OBS did not start recording, retrying',
+  'не запустился, пробую следующий': 'did not start, trying the next one', 'не запустился': 'did not start', 'пробую следующий': 'trying the next one',
+  'в OBS уже идёт запись, настройка отложена': 'OBS is already recording, setup postponed',
+  'OBS не сохраняет настройки профиля': 'OBS does not save profile settings',
+  'OBS не видит ни одного монитора': 'OBS sees no monitors', 'OBS отклонил подключение': 'OBS refused the connection',
+  'OBS закрыл соединение': 'OBS closed the connection', 'OBS не готов': 'OBS is not ready', 'OBS не ответил': 'OBS did not answer',
+  'отрезок слишком короткий': 'the range is too short', 'в этом отрезке нет записи': 'nothing is recorded in this range',
+  'новых версий нет': 'no new versions', 'занята другой программой': 'is taken by another program',
+  'не удалось разобрать клавишу': 'could not read the key', 'клавиша': 'key', 'кодировщик': 'encoder', 'ошибка': 'error', 'код': 'code',
+  'нет связи с приложением': 'no connection to the app',
+}).sort((a, b) => b[0].length - a[0].length);
+
+const t = (s) => (LANG === 'en' && EN[s] !== undefined ? EN[s] : s);
+// Перевод сообщения от фоновой части.
+const tb = (s) => {
+  s = '' + s;
+  if (LANG !== 'en') return s;
+  for (const [ru, en] of EN_BACK) s = s.split(ru).join(en);
+  return s;
+};
+// Дробное число: в русском с запятой.
+const dec = (s) => (LANG === 'en' ? String(s) : String(s).replace('.', ','));
+
+// Переводит разметку страницы: тексты, подсказки и поля-заглушки.
+function applyLang() {
+  document.documentElement.lang = LANG;
+  if (LANG !== 'en') return;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const s = n.nodeValue.trim();
+    if (s && EN[s] !== undefined) n.nodeValue = n.nodeValue.replace(s, EN[s]);
+  }
+  for (const el of document.querySelectorAll('[title], [placeholder]')) {
+    for (const a of ['title', 'placeholder']) {
+      const v = el.getAttribute(a);
+      if (v && EN[v] !== undefined) el.setAttribute(a, EN[v]);
+    }
+  }
+}
+
+// Сверяет язык с настройками. Если он другой, запоминает его и перезагружает окно.
+function syncLang(v) {
+  if ((localStorage.getItem('lang') || 'auto') !== (v || 'auto')) localStorage.setItem('lang', v || 'auto');
+  if (pickLang(v) === LANG) return false;
+  location.reload();
+  return true;
+}

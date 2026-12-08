@@ -1,25 +1,27 @@
 # Quick Replay for OBS
 
-Повторы и клипы для любой игры. Как запись в Steam, но без Steam.
+[Русский](README.ru.md)
 
-## Установка
+Replays and clips for any game. Like Steam recording, but without Steam.
 
-[Скачать](../../releases/latest). Нужны Windows и [OBS Studio](https://obsproject.com/).
+## Install
 
-Установщик без подписи: «Подробнее» → «Выполнить в любом случае».
+[Download](../../releases/latest). Needs Windows 10 or 11. The app installs [OBS Studio](https://obsproject.com/) and ffmpeg itself if they are missing.
 
-## Как пользоваться
+The installer is not signed yet: "More info" → "Run anyway".
 
-1. Настройки → Игры → добавь файл игры, например `game.exe`.
-2. Играй. Запись идёт сама.
-3. Открой программу из трея и отмотай назад.
-4. Shift + протянуть по таймлайну → «Сохранить клип».
+## How to use
 
-`Ctrl+Shift+R` повтор · `Ctrl+Shift+S` клип на 30 секунд · `Ctrl+Shift+M` метка
+1. Settings → Games → pick the game from the list of running programs.
+2. Play. Recording starts by itself.
+3. Open the app from the tray and scroll back.
+4. Shift + drag on the timeline → "Save clip".
 
-Пишется весь экран. Микрофон не пишется.
+`Ctrl+Shift+R` replay · `Ctrl+Shift+S` clip of the last 30 seconds · `Ctrl+Shift+M` mark
 
-## Сборка
+The whole screen is recorded. The microphone is not.
+
+## Build
 
 ```powershell
 npm install
@@ -28,5 +30,18 @@ npm install
 ```powershell
 npm run tauri build -- --no-bundle
 ```
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [dmitrymuffin](https://github.com/dmitrymuffin)
+- Approvers: [dmitrymuffin](https://github.com/dmitrymuffin)
+
+Releases are built from this repository by [GitHub Actions](.github/workflows/release.yml).
+
+## Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. It checks GitHub for updates and downloads OBS Studio and ffmpeg when asked.
 
 [MIT](LICENSE)

@@ -16,7 +16,11 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::UI::Shell::{
+    SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
 };
@@ -223,6 +227,25 @@ pub fn show_no_activate(hwnd: isize) {
     unsafe {
         let _ = ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
     }
+}
+
+/// Русский ли язык интерфейса Windows у этого пользователя.
+pub fn system_russian() -> bool {
+    // Младшие 10 бит — основной язык, 0x19 — русский.
+    unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x19 }
+}
+
+/// Отправляет файл в корзину Windows. Возвращает true, если получилось.
+pub fn recycle(path: &str) -> bool {
+    // Список путей для этой функции заканчивается двумя нулями.
+    let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16,
+        ..Default::default()
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 }
 }
 
 /// Короткий системный звук: подтверждение или ошибка действия по горячей клавише.

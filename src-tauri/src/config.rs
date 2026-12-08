@@ -49,6 +49,8 @@ pub struct Config {
     pub encoder: String,
     /// Запускать программу вместе с Windows (в трее).
     pub autostart: bool,
+    /// Язык интерфейса: "auto", "ru" или "en".
+    pub lang: String,
     /// Кодировщик, которым уже удалось записать на этой машине. Заполняет сама программа.
     pub verified_encoder: String,
     /// Кодировщики, которые на этой машине не успевали за игрой. Заполняет сама программа.
@@ -100,6 +102,7 @@ impl Default for Config {
             obs_dir: String::new(),
             encoder: "auto".into(),
             autostart: true,
+            lang: "auto".into(),
             verified_encoder: String::new(),
             overloaded: vec![],
             overloaded_since_ms: 0,

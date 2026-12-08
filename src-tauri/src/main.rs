@@ -66,6 +66,22 @@ impl AppState {
         }
         list
     }
+    /// Название игры, которая писалась в этот момент, для имени файла клипа.
+    fn game_at(&self, ms: i64) -> String {
+        let a = self.activity.lock().unwrap();
+        let open = a.open_session.as_ref().filter(|(start, _)| ms >= *start - 2500).map(|(_, n)| n.clone());
+        let name = open
+            .or_else(|| a.sessions.iter().rev().find(|s| ms >= s.0 - 2500 && ms <= s.1 + 2500).map(|s| s.2.clone()))
+            .unwrap_or_default();
+        // В имени файла нельзя использовать часть знаков.
+        let clean: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+        let clean = clean.trim();
+        if clean.is_empty() || clean == "Запись" || clean == "Вручную" {
+            "Clip".into()
+        } else {
+            clean.to_string()
+        }
+    }
     /// Просит OBS закрыть текущий файл записи и ждёт ответа.
     fn split(&self) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
@@ -193,7 +209,46 @@ fn export_clip(app: State<AppState>, start_ms: i64, end_ms: i64, max_mb: Option<
     let encoders: Vec<String> = tools::usable_encoders().into_iter().map(String::from).collect();
     // max_mb задан — клип сжимается под этот размер, иначе копируется как есть.
     let compress = max_mb.filter(|m| *m > 0.0).map(|max_mb| segments::Compress { max_mb, encoders: encoders.clone() });
-    segments::export(&app.segments(), start_ms, end_ms, &clips, compress).map_err(|e| e.to_string())
+    let name = app.game_at(start_ms);
+    segments::export(&app.segments(), start_ms, end_ms, &clips, compress, &name).map_err(|e| e.to_string())
+}
+
+/// Сохранённые клипы для списка в окне.
+#[tauri::command(async)]
+fn list_clips(app: State<AppState>) -> Vec<segments::Clip> {
+    let dir = app.cfg.lock().unwrap().clips_dir.clone();
+    segments::clips(&dir, &app.probe)
+}
+
+/// Путь должен вести к клипу в папке клипов: окно не может открыть или удалить что-то ещё.
+fn clip_path(app: &AppState, path: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::path::PathBuf::from(app.cfg.lock().unwrap().clips_dir.clone());
+    let p = std::path::PathBuf::from(path);
+    let inside = p.parent().map(|d| d == dir).unwrap_or(false);
+    if inside && p.extension().and_then(|x| x.to_str()) == Some("mp4") && p.is_file() {
+        Ok(p)
+    } else {
+        Err("это не клип из папки клипов".into())
+    }
+}
+
+/// Открывает клип в проигрывателе по умолчанию.
+#[tauri::command(async)]
+fn open_clip(app: State<AppState>, path: String) -> Result<(), String> {
+    let p = clip_path(&app, &path)?;
+    std::process::Command::new("cmd").args(["/c", "start", ""]).arg(p).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Отправляет клип в корзину Windows.
+#[tauri::command(async)]
+fn delete_clip(app: State<AppState>, path: String) -> Result<(), String> {
+    let p = clip_path(&app, &path)?;
+    if win::recycle(&p.to_string_lossy()) {
+        Ok(())
+    } else {
+        Err("не удалось отправить клип в корзину".into())
+    }
 }
 
 /// Неигровые отрезки записи и метки для таймлайна.
@@ -483,7 +538,8 @@ fn run_hotkey(app: AppHandle, act: u8) {
                 std::thread::sleep(Duration::from_millis(150));
             };
             let from = now - (c.save_last_s * 1000.0) as i64;
-            win::beep(segments::export(&segs, from, now, &c.clips_dir, None).is_ok());
+            let name = st.game_at(now - 1000);
+            win::beep(segments::export(&segs, from, now, &c.clips_dir, None, &name).is_ok());
         }
         ACT_MARK => {
             let mut m = st.marks.lock().unwrap();
@@ -504,7 +560,7 @@ fn main() {
         let c = config::load();
         let segs = segments::list(&c.cache_dir, &Mutex::new(HashMap::new()), false, &[]);
         let num = |i: usize| args.get(i).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-        match segments::export(&segs, num(2), num(3), &c.clips_dir, None) {
+        match segments::export(&segs, num(2), num(3), &c.clips_dir, None, "Clip") {
             Ok(p) => println!("{p}"),
             Err(e) => {
                 eprintln!("{e}");
@@ -563,14 +619,21 @@ fn main() {
             pick_folder,
             list_programs,
             reveal_log,
+            list_clips,
+            open_clip,
+            delete_clip,
             pause_hotkeys,
             check_update,
             install_update,
             reveal
         ])
         .setup(|app| {
-            let show = MenuItem::with_id(app, "show", "Открыть", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+            // Меню в трее на языке интерфейса. Смена языка в настройках доходит сюда после перезапуска.
+            let lang = config::load().lang;
+            let ru = lang == "ru" || (lang != "en" && win::system_russian());
+            let (open, exit) = if ru { ("Открыть", "Выход") } else { ("Open", "Quit") };
+            let show = MenuItem::with_id(app, "show", open, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", exit, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())

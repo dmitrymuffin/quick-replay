@@ -101,6 +101,71 @@ fn scan(dir: &str) -> Vec<Entry> {
     v
 }
 
+/// Сохранённый клип для списка в окне.
+#[derive(Serialize, Clone, Debug)]
+pub struct Clip {
+    pub path: String,
+    /// Что писалось: название игры из имени файла.
+    pub game: String,
+    /// Момент, с которого начинается клип, мс Unix.
+    pub start_ms: i64,
+    pub dur: f64,
+    pub size: u64,
+}
+
+/// Разбирает имя файла клипа "<игра> ГГГГ-ММ-ДД ЧЧ-ММ-СС[ (n)].mp4" на игру и момент начала.
+fn parse_clip_name(stem: &str) -> Option<(String, i64)> {
+    let b = stem.as_bytes();
+    let is_date = |i: usize| {
+        b.len() >= i + 19
+            && b[i..i + 19].iter().enumerate().all(|(k, c)| match k {
+                4 | 7 | 13 | 16 => *c == b'-',
+                10 => *c == b' ',
+                _ => c.is_ascii_digit(),
+            })
+    };
+    let at = (0..b.len()).rev().find(|i| stem.is_char_boundary(*i) && is_date(*i))?;
+    let ndt = NaiveDateTime::parse_from_str(&stem[at..at + 19], "%Y-%m-%d %H-%M-%S").ok()?;
+    let ms = Local.from_local_datetime(&ndt).earliest()?.timestamp_millis();
+    Some((stem[..at].trim().to_string(), ms))
+}
+
+/// Клипы в папке, новые сверху.
+pub fn clips(dir: &str, cache: &ProbeCache) -> Vec<Clip> {
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("mp4") {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let modified = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let (game, start_ms) = parse_clip_name(&stem).unwrap_or((stem.clone(), modified));
+        let key = path.to_string_lossy().into_owned();
+        let known = cache.lock().unwrap().get(&key).copied();
+        let dur = match known {
+            Some((size, dur)) if size == md.len() => dur,
+            _ => {
+                let d = probe(&path).unwrap_or(0.0);
+                if d > 0.0 {
+                    cache.lock().unwrap().insert(key.clone(), (md.len(), d));
+                }
+                d
+            }
+        };
+        out.push(Clip { path: key, game: if game == "Clip" { String::new() } else { game }, start_ms, dur, size: md.len() });
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.start_ms));
+    out
+}
+
 fn probe(path: &Path) -> Option<f64> {
     let out = Command::new(crate::tools::path("ffprobe"))
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
@@ -198,6 +263,8 @@ pub fn export(
     end_ms: i64,
     clips_dir: &str,
     compress: Option<Compress>,
+    // Начало имени файла: название игры или "Clip".
+    name: &str,
 ) -> Result<String> {
     if end_ms - start_ms < 500 {
         bail!("отрезок слишком короткий");
@@ -232,10 +299,10 @@ pub fn export(
     }
     std::fs::write(&list_path, list)?;
     let stamp = Local.timestamp_millis_opt(start_ms).single().unwrap_or_else(Local::now);
-    let mut out = PathBuf::from(clips_dir).join(format!("Clip {}.mp4", stamp.format("%Y-%m-%d %H-%M-%S")));
+    let mut out = PathBuf::from(clips_dir).join(format!("{name} {}.mp4", stamp.format("%Y-%m-%d %H-%M-%S")));
     let mut n = 2;
     while out.exists() {
-        out = PathBuf::from(clips_dir).join(format!("Clip {} ({n}).mp4", stamp.format("%Y-%m-%d %H-%M-%S")));
+        out = PathBuf::from(clips_dir).join(format!("{name} {} ({n}).mp4", stamp.format("%Y-%m-%d %H-%M-%S")));
         n += 1;
     }
 

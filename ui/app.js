@@ -1,3 +1,4 @@
+applyLang();
 const T = window.__TAURI__;
 const invoke = T ? T.core.invoke : async () => { throw new Error('нет связи с приложением'); };
 const fileUrl = (p) => T.core.convertFileSrc(p);
@@ -173,7 +174,7 @@ function applyZoom() {
   zoom.y = Math.min(0, Math.max(H - H * zoom.z, zoom.y));
   for (const v of vids) v.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})`;
   st.classList.toggle('zoomed', zoom.z > 1);
-  $('btnZoom').textContent = 'Увеличение ' + String(Math.round(zoom.z * 10) / 10).replace('.', ',') + '× ✕';
+  $('btnZoom').textContent = t('Увеличение ') + dec(Math.round(zoom.z * 10) / 10) + '× ✕';
   $('btnZoom').style.display = zoom.z > 1 ? '' : 'none';
 }
 function resetZoom() { zoom = { z: 1, x: 0, y: 0 }; applyZoom(); }
@@ -292,8 +293,8 @@ function draw() {
   cx.textAlign = 'right';
   for (const name of shown.slice().reverse()) {
     cx.fillStyle = '#c4c8d2';
-    cx.fillText(name, rx, H - 10);
-    rx -= cx.measureText(name).width + 6;
+    cx.fillText(t(name), rx, H - 10);
+    rx -= cx.measureText(t(name)).width + 6;
     cx.fillStyle = colorFor(name);
     cx.fillRect(rx - 9, H - 15, 9, 9);
     rx -= 9 + 14;
@@ -328,6 +329,14 @@ function draw() {
     const x0 = X(msToV(a)), x1 = X(msToV(b));
     if (x1 < 0 || x0 > W || x1 - x0 < 0.5) continue;
     cx.fillRect(x0, top, x1 - x0, bot - top);
+  }
+  // Отрезки выбранного окна игры: яркая полоса вдоль нижнего края.
+  cx.fillStyle = '#ffd166';
+  for (const [a, b] of winRanges) {
+    if (!segs.length || b < segs[0].start_ms || a > segs[segs.length - 1].end_ms) continue;
+    const x0 = X(msToV(a)), x1 = X(msToV(b));
+    if (x1 < 0 || x0 > W) continue;
+    cx.fillRect(x0, bot - 5, Math.max(2, x1 - x0), 5);
   }
   // Смены окна игры: короткие штрихи у нижнего края. Название видно при наведении.
   cx.fillStyle = 'rgba(255, 255, 255, .75)';
@@ -367,8 +376,8 @@ function draw() {
   const ok = inMs !== null && outMs !== null && outMs - inMs >= 500;
   // Под таймлайном: подсказка, а когда отрезок выделен — его длительность.
   $('hint').textContent = ok
-    ? 'Продолжительность клипа: ' + fmtDur(msToV(outMs) - msToV(inMs))
-    : 'Для клипа зажми Shift, для отмены Esc';
+    ? t('Продолжительность клипа: ') + fmtDur(msToV(outMs) - msToV(inMs))
+    : t('Для клипа зажми Shift, для отмены Esc');
   $('btnSave').disabled = !ok;
 }
 
@@ -406,7 +415,7 @@ cv.addEventListener('mousemove', (e) => {
   const list = marks.switches || [];
   let name = '';
   for (const [m, title] of list) { if (m > ms) break; name = title; }
-  cv.title = name;
+  cv.title = winName(name);
 });
 cv.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -448,9 +457,9 @@ function skip(seconds) {
   seekMs(vToMs(Math.min(Math.max(msToV(playMs) + seconds, 0), total)));
 }
 function showSkipStep() {
-  const n = String(skipStep()).replace('.', ',');
-  $('btnBack').textContent = '« ' + n + ' с';
-  $('btnFwd').textContent = n + ' с »';
+  const n = dec(skipStep());
+  $('btnBack').textContent = '« ' + n + t(' с');
+  $('btnFwd').textContent = n + t(' с') + ' »';
 }
 $('btnBack').onclick = () => skip(-skipStep());
 $('btnFwd').onclick = () => skip(skipStep());
@@ -496,17 +505,17 @@ window.addEventListener('resize', applyZoom);
 // ---------- действия ----------
 let toastTimer = null;
 function toast(text, bad = false, path = null) {
-  const t = $('toast');
-  t.textContent = text;
-  t.className = 'show' + (bad ? ' bad' : '');
+  const box = $('toast');
+  box.textContent = tb(text);
+  box.className = 'show' + (bad ? ' bad' : '');
   if (path) {
     const b = document.createElement('button');
-    b.textContent = 'Показать в папке';
+    b.textContent = t('Показать в папке');
     b.onclick = () => invoke('reveal', { path });
-    t.appendChild(b);
+    box.appendChild(b);
   }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = ''; }, path ? 9000 : 4500);
+  toastTimer = setTimeout(() => { box.className = ''; }, path ? 9000 : 4500);
 }
 
 $('btnSave').onclick = async () => {
@@ -514,11 +523,11 @@ $('btnSave').onclick = async () => {
   try {
     const maxMb = +$('clipSize').value || null;
     localStorage.setItem('clipSize', $('clipSize').value);
-    if (maxMb) { $('btnSave').textContent = 'Сжимаю…'; }
+    if (maxMb) { $('btnSave').textContent = t('Сжимаю…'); }
     const path = await invoke('export_clip', { startMs: Math.round(inMs), endMs: Math.round(outMs), maxMb });
     toast('Клип сохранён: ' + path.split('\\').pop(), false, path);
   } catch (e) { toast('Не удалось сохранить клип: ' + e, true); }
-  $('btnSave').textContent = 'Сохранить клип';
+  $('btnSave').textContent = t('Сохранить клип');
   draw();
 };
 
@@ -543,7 +552,7 @@ $('btnUpdate').onclick = async () => {
 async function checkUpdate() {
   try {
     const v = await invoke('check_update');
-    if (v) { $('btnUpdate').textContent = 'Обновить до ' + v; $('btnUpdate').style.display = ''; }
+    if (v) { $('btnUpdate').textContent = t('Обновить до ') + v; $('btnUpdate').style.display = ''; }
   } catch (e) { /* нет сети или релизов ещё нет */ }
 }
 // ---------- подготовка: OBS и ffmpeg ----------
@@ -556,10 +565,10 @@ async function watchSetup() {
     const pct = p.total ? Math.min(100, (p.done / p.total) * 100) : (p.running ? 100 : 0);
     $('setupBar').firstElementChild.style.width = pct + '%';
     $('setupBar').classList.toggle('busy', p.running && !p.total);
-    $('setupText').textContent = p.error ? 'Не получилось: ' + p.error
-      : p.running ? p.step + (p.total ? ' · ' + mb(p.done) + ' из ' + mb(p.total) + ' МБ' : '') : '';
+    $('setupText').textContent = p.error ? t('Не получилось: ') + tb(p.error)
+      : p.running ? tb(p.step) + (p.total ? ' · ' + mb(p.done) + t(' из ') + mb(p.total) + t(' МБ') : '') : '';
     $('btnSetup').disabled = p.running;
-    $('btnSetup').textContent = p.error ? 'Повторить' : 'Установить';
+    $('btnSetup').textContent = p.error ? t('Повторить') : t('Установить');
     if (!p.running) { clearInterval(setupWatch); setupWatch = null; poll(); }
   } catch (e) { /* приложение ещё запускается */ }
 }
@@ -568,7 +577,78 @@ $('btnSetup').onclick = () => {
   $('btnSetup').disabled = true;
   if (!setupWatch) setupWatch = setInterval(watchSetup, 300);
 };
-$('btnClips').onclick = async () => invoke('reveal', { path: (await invoke('get_config')).clips_dir });
+// ---------- сохранённые клипы ----------
+const mbText = (n) => (n >= 1073741824 ? dec((n / 1073741824).toFixed(1)) + t(' ГБ') : Math.max(1, Math.round(n / 1048576)) + t(' МБ'));
+async function showClips() {
+  const list = await invoke('list_clips');
+  const rows = list.map((c) => {
+    const row = document.createElement('div');
+    row.className = 'clip';
+    const dot = document.createElement('i');
+    dot.style.background = colorFor(c.game || null);
+    const game = document.createElement('b');
+    game.textContent = c.game || t('Клип');
+    const when = document.createElement('span');
+    when.textContent = fmtDate(c.start_ms) + ' ' + fmtClock(c.start_ms, false);
+    const len = document.createElement('span');
+    len.textContent = c.dur ? fmtDur(c.dur) : '';
+    const size = document.createElement('span');
+    size.textContent = mbText(c.size);
+    const btn = (text, title, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.title = title; b.onclick = fn; return b; };
+    row.append(dot, game, when, len, size,
+      btn('▶', t('Открыть'), () => invoke('open_clip', { path: c.path }).catch((e) => toast('' + e, true))),
+      btn('…', t('Показать в папке'), () => invoke('reveal', { path: c.path })),
+      btn('✕', t('В корзину'), async () => {
+        try { await invoke('delete_clip', { path: c.path }); row.remove(); if (!$('clipList').children.length) showClips(); }
+        catch (e) { toast('' + e, true); }
+      }));
+    return row;
+  });
+  if (!rows.length) { const empty = document.createElement('div'); empty.className = 'none'; empty.textContent = t('Клипов пока нет'); rows.push(empty); }
+  $('clipList').replaceChildren(...rows);
+}
+$('btnClips').onclick = async () => { await showClips(); $('clipsDlg').showModal(); };
+$('btnClipsClose').onclick = () => $('clipsDlg').close();
+$('btnClipsFolder').onclick = async () => invoke('reveal', { path: (await invoke('get_config')).clips_dir });
+
+// ---------- поиск по окнам игры ----------
+// Движок запоминает, какое окно игры было активным (в EVE это персонаж). Здесь можно выбрать
+// окно и ходить по отрезкам, где оно было на экране.
+const winName = (title) => title.replace(/^EVE - /, '');
+let winRanges = [];
+function buildWindows() {
+  const sw = marks.switches || [], sessions = marks.sessions || [];
+  const names = [...new Set(sw.map(([, t]) => winName(t)))].sort((a, b) => a.localeCompare(b));
+  const cur = $('winFilter').value;
+  $('winBox').hidden = names.length < 2;
+  fillSelect($('winFilter'), [['', t('Все окна')], ...names.map((n) => [n, n])], names.includes(cur) ? cur : '');
+  winRanges = [];
+  const pick = $('winFilter').value;
+  if (!pick) return;
+  for (let i = 0; i < sw.length; i++) {
+    if (winName(sw[i][1]) !== pick) continue;
+    const s = sessions.find((x) => sw[i][0] >= x[0] - 2500 && sw[i][0] <= x[1] + 2500);
+    let end = i + 1 < sw.length ? sw[i + 1][0] : Infinity;
+    if (s) end = Math.min(end, s[1]);
+    if (end === Infinity) end = Date.now();
+    if (end - sw[i][0] > 500) winRanges.push([sw[i][0], end]);
+  }
+}
+$('winFilter').onchange = () => { buildWindows(); draw(); if (winRanges.length) winJump(1, true); };
+function winJump(dir, first) {
+  if (!winRanges.length || playMs === null) return;
+  const inCache = winRanges.filter(([a]) => segs.length && a >= segs[0].start_ms - 1000 && a <= segs[segs.length - 1].end_ms);
+  if (!inCache.length) { toast('Записей с этим окном в кэше нет'); return; }
+  let target = dir > 0 ? inCache.find(([a]) => a > playMs + 500) : [...inCache].reverse().find(([a]) => a < playMs - 1500);
+  if (first) target = inCache.find(([a, b]) => playMs >= a && playMs < b) || [...inCache].reverse().find(([a]) => a <= playMs) || inCache[0];
+  if (!target) return;
+  stopAtMs = null; setPlaying(false); seekMs(target[0]);
+  const pv = msToV(target[0]);
+  if (pv < view.a || pv > view.b) { const w = view.b - view.a; view = { a: pv - w * 0.2, b: pv + w * 0.8 }; clampView(); }
+  draw();
+}
+$('btnWinPrev').onclick = () => winJump(-1);
+$('btnWinNext').onclick = () => winJump(1);
 
 async function refresh(force = false) {
   // Свёрнутое окно не опрашивает диск.
@@ -577,6 +657,7 @@ async function refresh(force = false) {
     applyList(await invoke('list_segments'));
     marks = await invoke('get_marks');
     tagGames();
+    buildWindows();
     draw();
   } catch (e) { /* приложение ещё запускается */ }
 }
@@ -659,25 +740,25 @@ async function poll() {
     $('dot').className = status.recording ? 'rec' : '';
     // Запись, подхваченная после перезапуска программы, ещё не знает своей игры.
     const game = status.preset && status.preset !== 'Запись' ? status.preset : '';
-    $('state').textContent = status.recording ? (game ? 'Запись: ' + game : 'Идёт запись') : 'Ожидание';
+    $('state').textContent = status.recording ? (game ? t('Запись: ') + game : t('Идёт запись')) : t('Ожидание');
     if (!status.error && status.encoder === 'x264') {
-      status.error = 'Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать';
+      status.error = t('Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать');
     }
-    $('err').textContent = status.error || '';
-    $('err').title = status.error || '';
+    $('err').textContent = tb(status.error || '');
+    $('err').title = tb(status.error || '');
     $('btnNow').style.display = status.recording ? '' : 'none';
     const missing = !status.obs_installed || !status.ffmpeg;
     $('needObs').hidden = status.obs_installed;
-    $('needObsName').textContent = status.obs_old ? 'OBS Studio: обновить с версии ' + status.obs_old : 'OBS Studio';
+    $('needObsName').textContent = status.obs_old ? t('OBS Studio: обновить с версии ') + status.obs_old : 'OBS Studio';
     $('needFf').hidden = status.ffmpeg;
     $('setup').hidden = !missing && !setupWatch;
-  } catch (e) { $('state').textContent = 'Нет связи с приложением'; }
+  } catch (e) { $('state').textContent = t('Нет связи с приложением'); }
 }
 
 // ---------- настройки ----------
 // В окне только то, что человеку действительно нужно менять. Остальные значения лежат в
 // файле настроек и при сохранении не трогаются.
-const QUALITY = [[8000, 'Экономное · 3 ГБ/час'], [16000, 'Обычное · 6 ГБ/час'], [32000, 'Высокое · 12 ГБ/час']];
+const QUALITY = [[8000, t('Экономное · 3 ГБ/час')], [12000, t('Среднее · 4,5 ГБ/час')], [16000, t('Обычное · 6 ГБ/час')], [32000, t('Высокое · 12 ГБ/час')]];
 const NUMBERS = ['rewind_s', 'skip_s', 'max_cache_gb', 'save_last_s', 'stop_delay_s'];
 const TEXTS = ['cache_dir', 'clips_dir', 'encoder', 'hotkey_replay', 'hotkey_save', 'hotkey_mark'];
 const field = (name) => $('form').elements[name];
@@ -690,10 +771,10 @@ function fillSelect(sel, options, value) {
 function presetRow(p) {
   const row = document.createElement('div');
   row.className = 'game';
-  row.innerHTML = '<input type="checkbox" data-k="enabled" title="Записывать эту игру">' +
-    '<input type="text" data-k="name" placeholder="Название">' +
+  row.innerHTML = '<input type="checkbox" data-k="enabled" title="' + t('Записывать эту игру') + '">' +
+    '<input type="text" data-k="name" placeholder="' + t('Название') + '">' +
     '<input type="text" data-k="exe" placeholder="game.exe">' +
-    '<button type="button" title="Удалить">✕</button>';
+    '<button type="button" title="' + t('Удалить') + '">✕</button>';
   const f = (k) => row.querySelector('[data-k="' + k + '"]');
   f('enabled').checked = p.enabled;
   f('name').value = p.name;
@@ -738,9 +819,10 @@ $('btnSettings').onclick = async () => {
   cfg = await invoke('get_config');
   for (const k of [...NUMBERS, ...TEXTS]) field(k).value = cfg[k];
   field('autostart').checked = cfg.autostart;
+  field('lang').value = cfg.lang || 'auto';
   field('mic').checked = !cfg.mute_mic;
   const quality = QUALITY.some(([v]) => v === cfg.bitrate_kbps) ? QUALITY
-    : [...QUALITY, [cfg.bitrate_kbps, 'Своё · ' + cfg.bitrate_kbps + ' кбит/с']];
+    : [...QUALITY, [cfg.bitrate_kbps, t('Своё · ') + cfg.bitrate_kbps + t(' кбит/с')]];
   fillSelect(field('quality'), quality, cfg.bitrate_kbps);
   const rates = [30, 60].includes(cfg.fps) ? [30, 60] : [30, 60, cfg.fps];
   fillSelect(field('fps'), rates.map((v) => [v, String(v)]), cfg.fps);
@@ -759,9 +841,9 @@ async function fillAddGame() {
   let programs = [];
   try { programs = await invoke('list_programs'); } catch (e) { /* список останется пустым */ }
   const short = (t) => (t.length > 44 ? t.slice(0, 43) + '…' : t);
-  fillSelect($('addGame'), [['', 'Добавить игру…'],
+  fillSelect($('addGame'), [['', t('Добавить игру…')],
     ...programs.filter(([exe]) => !have.has(exe)).map(([exe, title]) => [exe, short(title) + '  ·  ' + exe]),
-    ['*', 'Другая: ввести вручную']], '');
+    ['*', t('Другая: ввести вручную')]], '');
   $('addGame').programs = programs;
 }
 $('addGame').onchange = () => {
@@ -782,15 +864,17 @@ $('btnApply').onclick = async () => {
   for (const k of NUMBERS) next[k] = +field(k).value;
   for (const k of TEXTS) next[k] = field(k).value.trim();
   next.autostart = field('autostart').checked;
+  next.lang = field('lang').value;
   next.mute_mic = !field('mic').checked;
   next.bitrate_kbps = +field('quality').value;
   next.fps = +field('fps').value;
   next.presets = [...$('presets').children].map((row) => {
     const f = (k) => row.querySelector('[data-k="' + k + '"]');
-    return { ...row.preset, enabled: f('enabled').checked, name: f('name').value.trim() || 'Без названия', exe: list(f('exe').value) };
+    return { ...row.preset, enabled: f('enabled').checked, name: f('name').value.trim() || t('Без названия'), exe: list(f('exe').value) };
   }).filter((p) => p.exe.length);
   try {
     cfg = await invoke('set_config', { cfg: next });
+    if (syncLang(cfg.lang)) return;
     showSkipStep();
     $('dlg').close();
     refresh(true);
@@ -801,6 +885,7 @@ $('btnApply').onclick = async () => {
 draw();
 (async () => {
   try { cfg = await invoke('get_config'); } catch (e) { /* возьмём значения по умолчанию */ }
+  if (cfg && syncLang(cfg.lang)) return;
   showSkipStep();
   await poll();
   await refresh(true);

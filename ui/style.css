@@ -157,3 +157,21 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 #setupText { min-height: 18px; color: var(--dim); font-size: 12px; margin-bottom: 14px; }
 #btnSetup { width: 100%; padding: 8px; }
 select#clipSize { padding: 5px 6px; width: auto; }
+
+/* ---------- список клипов ---------- */
+#clipsDlg { padding: 0; width: 620px; background: #272a33; color: #fff; border: 1px solid #3c404d; border-radius: 6px; overflow: hidden; }
+#clipList { max-height: 420px; min-height: 120px; overflow: auto; padding: 10px 12px; }
+#clipList .clip { display: grid; grid-template-columns: 10px 1fr 96px 56px 64px 30px 30px 30px; gap: 8px; align-items: center; padding: 5px 4px; border-bottom: 1px solid #1d1f26; }
+#clipList .clip i { width: 9px; height: 9px; border-radius: 2px; }
+#clipList .clip b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#clipList .clip span { color: #b9bcc6; font-variant-numeric: tabular-nums; }
+#clipList .clip button { padding: 4px 0; background: #3c404d; border: 0; border-radius: 4px; color: #fff; }
+#clipList .clip button:hover { background: #4f535e; }
+#clipList .none { color: #9a9ca5; padding: 30px 0; text-align: center; }
+#clipsDlg .actions { margin: 0; padding: 10px 14px; border-top: 1px solid #1d1f26; }
+#clipsDlg .actions button { min-width: 84px; padding: 6px 12px; background: #3c404d; border: 0; border-radius: 4px; color: #fff; }
+#clipsDlg .actions button.primary { background: #284cb8; }
+#winBox { display: inline-flex; gap: 4px; align-items: center; }
+#winBox[hidden] { display: none; }
+#winBox button { width: 26px; padding: 5px 0; }
+select#winFilter { padding: 5px 6px; max-width: 170px; width: auto; }
