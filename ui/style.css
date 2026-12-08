@@ -129,7 +129,7 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
 #dlg button:hover:not(:disabled) { background: #4f535e; }
 #dlg button.primary { background: #284cb8; }
 #dlg button.primary:hover { background: #476bd7; }
-#dlg .game { display: grid; grid-template-columns: 18px 1fr 1fr 30px; gap: 8px; align-items: center; margin-bottom: 6px; }
+#dlg .game { display: grid; grid-template-columns: 18px 1fr 1fr 104px 30px; gap: 8px; align-items: center; margin-bottom: 6px; }
 #dlg .game.head { color: #9a9ca5; font-size: 12px; margin-bottom: 8px; }
 #dlg .game button { padding: 5px 0; }
 #dlg .actions { margin: 0; padding: 10px 14px; border-top: 1px solid #1d1f26; }
@@ -174,10 +174,39 @@ select#clipSize { padding: 5px 6px; width: auto; }
 #winBox { display: inline-flex; gap: 4px; align-items: center; }
 #winBox[hidden] { display: none; }
 #winBox button { width: 26px; padding: 5px 0; }
-select#winFilter { padding: 5px 6px; max-width: 170px; width: auto; }
 
 /* ---------- мониторы в настройках ---------- */
 .row.mon > div { display: flex; align-items: center; gap: 14px; }
 .row.mon label { display: flex; align-items: center; gap: 5px; color: #b9bcc6; }
 .row.mon label { flex-direction: row; white-space: nowrap; }
 .row.mon input { width: auto; flex: none; margin: 0; }
+
+/* ---------- список окон игры ---------- */
+#winBox { position: relative; }
+#btnWin { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#btnWin.picked { color: #ffd166; }
+#winPop { position: absolute; right: 0; bottom: calc(100% + 6px); width: 280px; padding: 6px; background: #272a33; border: 1px solid #3c404d; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); z-index: 20; }
+#winPop[hidden] { display: none; }
+#winSearch { width: 100%; box-sizing: border-box; padding: 5px 8px; margin-bottom: 4px; background: #1d1f26; border: 1px solid #3c404d; border-radius: 4px; color: #fff; }
+#winList { max-height: 232px; overflow-y: auto; }
+#winList button { display: flex; gap: 10px; width: 100%; padding: 5px 8px; background: none; border: 0; border-radius: 4px; color: #e6e8ee; text-align: left; }
+#winList button:hover { background: #3c404d; }
+#winList button.on { color: #ffd166; }
+#winList span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#winList em { flex: none; font-style: normal; color: #8f93a0; font-variant-numeric: tabular-nums; }
+/* ---------- переход по меткам ---------- */
+#markBox { display: inline-flex; gap: 4px; align-items: center; }
+#markBox[hidden], #winBox button[hidden] { display: none; }
+#markBox button { width: 26px; padding: 5px 0; }
+#markBox i { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 9px solid #ff6b9d; }
+/* ---------- кадр при наведении ---------- */
+#peek { position: fixed; width: 240px; padding: 3px; background: #1d1f26; border: 1px solid #3c404d; border-radius: 5px; box-shadow: 0 6px 18px rgba(0, 0, 0, .55); pointer-events: none; z-index: 15; }
+#peek[hidden] { display: none; }
+#peek canvas { display: block; width: 240px; background: #000; border-radius: 3px; }
+#peekText { padding: 3px 4px 1px; font-size: 12px; color: #d2d4dc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#vp { position: fixed; left: -9999px; top: 0; width: 320px; height: 180px; }
+/* ---------- занятые клавиши ---------- */
+#form input.key.bad { outline: 1px solid #d08a3a; }
+#setNav button.warn::after { content: ' •'; color: #d08a3a; }
+#winBox, #markBox { flex: none; }
+#winBox #btnWin { flex: none; width: auto; min-width: 56px; padding: 5px 10px; }

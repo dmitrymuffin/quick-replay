@@ -416,17 +416,26 @@ cv.addEventListener('contextmenu', async (e) => {
   const xOf = (m) => ((msToV(m) - view.a) / (view.b - view.a)) * r.width;
   const near = marks.marks.find((m) => Math.abs(xOf(m) - x) <= 6);
   const ms = near !== undefined ? near : Math.round(vToMs(Math.min(Math.max(xToV(e), 0), total)));
-  try { marks.marks = await invoke('set_mark', { ms, add: near === undefined }); draw(); }
+  try { marks.marks = await invoke('set_mark', { ms, add: near === undefined }); showMarkBox(); draw(); }
   catch (err) { toast('' + err, true); }
 });
 cv.addEventListener('mousemove', (e) => {
-  if (drag || !segs.length) return;
+  if (drag || !segs.length) { hidePeek(); return; }
   const ms = vToMs(Math.min(Math.max(xToV(e), 0), total));
-  const list = marks.switches || [];
+  // Окно игры, которое было активным в этот момент, если сеанс тот же.
+  const s = sessionAt(ms);
   let name = '';
-  for (const [m, title] of list) { if (m > ms) break; name = title; }
-  cv.title = winName(name);
+  if (s) for (const [m, title] of marks.switches || []) { if (m > ms) break; if (m >= s[0] - 2500) name = title; }
+  $('peekText').textContent = fmtClock(ms) + (name ? ' · ' + winName(name) : '');
+  const p = $('peek');
+  p.style.left = Math.min(Math.max(e.clientX - 124, 4), window.innerWidth - 252) + 'px';
+  p.style.bottom = window.innerHeight - cv.getBoundingClientRect().top + 6 + 'px';
+  p.hidden = false;
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => { peekWant = ms; peekLoad(); }, 120);
 });
+cv.addEventListener('mouseleave', hidePeek);
+cv.addEventListener('mousedown', hidePeek);
 cv.addEventListener('wheel', (e) => {
   e.preventDefault();
   const w = view.b - view.a;
@@ -451,6 +460,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyO') setOut();
   else if (e.code === 'Comma') stepFrame(-1);
   else if (e.code === 'Period') stepFrame(1);
+  else if (e.code === 'BracketLeft') markJump(-1);
+  else if (e.code === 'BracketRight') markJump(1);
   else if (e.code === 'Escape') { inMs = outMs = null; draw(); }
   else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
     e.preventDefault();
@@ -623,42 +634,138 @@ $('btnClipsFolder').onclick = async () => invoke('reveal', { path: (await invoke
 
 // ---------- поиск по окнам игры ----------
 // Движок запоминает, какое окно игры было активным (в EVE это персонаж). Здесь можно выбрать
-// окно и ходить по отрезкам, где оно было на экране.
-const winName = (title) => title.replace(/^EVE - /, '');
-let winRanges = [];
+// окно и ходить по отрезкам, где оно было на экране. В списке окна той игры, на которой
+// стоит воспроизведение, по убыванию времени на экране.
+const winName = (title) => title.replace(/^EVE - /, '').replace(/ [-–—] (Google Chrome|Mozilla Firefox|Microsoft\u200b? Edge|Opera|Discord)$/, '');
+const sessionAt = (ms) => (marks.sessions || []).find((x) => ms >= x[0] - 2500 && ms <= x[1] + 2500);
+let winRanges = [], winPick = '', winItems = [];
 function buildWindows() {
-  const sw = marks.switches || [], sessions = marks.sessions || [];
-  const names = [...new Set(sw.map(([, t]) => winName(t)))].sort((a, b) => a.localeCompare(b));
-  const cur = $('winFilter').value;
-  $('winBox').hidden = names.length < 2;
-  fillSelect($('winFilter'), [['', t('Все окна')], ...names.map((n) => [n, n])], names.includes(cur) ? cur : '');
-  winRanges = [];
-  const pick = $('winFilter').value;
-  if (!pick) return;
+  const sw = marks.switches || [];
+  const all = [];
   for (let i = 0; i < sw.length; i++) {
-    if (winName(sw[i][1]) !== pick) continue;
-    const s = sessions.find((x) => sw[i][0] >= x[0] - 2500 && sw[i][0] <= x[1] + 2500);
+    const s = sessionAt(sw[i][0]);
     let end = i + 1 < sw.length ? sw[i + 1][0] : Infinity;
     if (s) end = Math.min(end, s[1]);
     if (end === Infinity) end = Date.now();
-    if (end - sw[i][0] > 500) winRanges.push([sw[i][0], end]);
+    if (end - sw[i][0] > 500) all.push([sw[i][0], end, winName(sw[i][1]), s ? s[2] : '']);
   }
+  const here = playMs !== null ? sessionAt(playMs) : null;
+  const sum = new Map();
+  for (const [a, b, n, g] of all) {
+    if (here && g !== here[2]) continue;
+    sum.set(n, (sum.get(n) || 0) + (b - a));
+  }
+  winItems = [...sum.entries()].sort((x, y) => y[1] - x[1]);
+  if (winPick && !all.some((r) => r[2] === winPick)) winPick = '';
+  winRanges = winPick ? all.filter((r) => r[2] === winPick).map((r) => [r[0], r[1]]) : [];
+  $('winBox').hidden = winItems.length < 2 && !winPick;
+  $('btnWin').textContent = winPick || t('Окна');
+  $('btnWin').classList.toggle('picked', !!winPick);
+  $('btnWinPrev').hidden = $('btnWinNext').hidden = !winPick;
 }
-$('winFilter').onchange = () => { buildWindows(); draw(); if (winRanges.length) winJump(1, true); };
-function winJump(dir, first) {
-  if (!winRanges.length || playMs === null) return;
-  const inCache = winRanges.filter(([a]) => segs.length && a >= segs[0].start_ms - 1000 && a <= segs[segs.length - 1].end_ms);
-  if (!inCache.length) { toast('Записей с этим окном в кэше нет'); return; }
-  let target = dir > 0 ? inCache.find(([a]) => a > playMs + 500) : [...inCache].reverse().find(([a]) => a < playMs - 1500);
-  if (first) target = inCache.find(([a, b]) => playMs >= a && playMs < b) || [...inCache].reverse().find(([a]) => a <= playMs) || inCache[0];
-  if (!target) return;
-  stopAtMs = null; setPlaying(false); seekMs(target[0]);
-  const pv = msToV(target[0]);
+function pickWindow(name) {
+  winPick = name;
+  $('winPop').hidden = true;
+  buildWindows();
+  draw();
+  if (winRanges.length) winJump(1, true);
+}
+function showWinList() {
+  const q = $('winSearch').value.trim().toLowerCase();
+  const row = (name, label, ms) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    if (name === winPick) b.className = 'on';
+    b.title = label;
+    const s = document.createElement('span');
+    s.textContent = label;
+    b.append(s);
+    if (ms) { const d = document.createElement('em'); d.textContent = fmtDur(ms / 1000); b.append(d); }
+    b.onclick = () => pickWindow(name);
+    return b;
+  };
+  const rows = q ? [] : [row('', t('Все окна'), 0)];
+  for (const [n, ms] of winItems) if (!q || n.toLowerCase().includes(q)) rows.push(row(n, n, ms));
+  $('winList').replaceChildren(...rows);
+}
+$('btnWin').onclick = () => {
+  const p = $('winPop');
+  p.hidden = !p.hidden;
+  if (p.hidden) return;
+  buildWindows();
+  $('winSearch').value = '';
+  showWinList();
+  $('winSearch').focus();
+};
+$('winSearch').oninput = showWinList;
+window.addEventListener('mousedown', (e) => { if (!$('winBox').contains(e.target)) $('winPop').hidden = true; });
+function jumpShow(ms) {
+  stopAtMs = null; setPlaying(false); seekMs(ms);
+  const pv = msToV(ms);
   if (pv < view.a || pv > view.b) { const w = view.b - view.a; view = { a: pv - w * 0.2, b: pv + w * 0.8 }; clampView(); }
   draw();
 }
+function winJump(dir, first) {
+  if (!winRanges.length || playMs === null) return;
+  const inCache = winRanges.filter(([a]) => segs.length && a >= segs[0].start_ms - 1000 && a <= segs[segs.length - 1].end_ms);
+  if (!inCache.length) { toast(t('Записей с этим окном в кэше нет')); return; }
+  let target = dir > 0 ? inCache.find(([a]) => a > playMs + 500) : [...inCache].reverse().find(([a]) => a < playMs - 1500);
+  if (first) target = inCache.find(([a, b]) => playMs >= a && playMs < b) || [...inCache].reverse().find(([a]) => a <= playMs) || inCache[0];
+  if (target) jumpShow(target[0]);
+}
 $('btnWinPrev').onclick = () => winJump(-1);
 $('btnWinNext').onclick = () => winJump(1);
+
+// ---------- переход по меткам ----------
+const marksInCache = () => (segs.length ? marks.marks.filter((m) => m >= segs[0].start_ms && m <= segs[segs.length - 1].end_ms).sort((a, b) => a - b) : []);
+function showMarkBox() { $('markBox').hidden = !marksInCache().length; }
+function markJump(dir) {
+  if (playMs === null) return;
+  const list = marksInCache();
+  const target = dir > 0 ? list.find((m) => m > playMs + 500) : list.reverse().find((m) => m < playMs - 1500);
+  if (target !== undefined) jumpShow(target);
+}
+$('btnMarkPrev').onclick = () => markJump(-1);
+$('btnMarkNext').onclick = () => markJump(1);
+
+// ---------- кадр при наведении на таймлайн ----------
+// Отдельный скрытый проигрыватель показывает кадр под курсором. Новый запрос ждёт, пока
+// выполнится прошлый, поэтому быстрые движения мыши не копят очередь.
+const vp = $('vp');
+let peekWant = null, peekBusy = false, peekPath = null, peekTimer = null;
+function hidePeek() { clearTimeout(peekTimer); peekWant = null; $('peek').hidden = true; }
+function peekLoad() {
+  if (peekBusy || peekWant === null) return;
+  const l = locate(peekWant);
+  peekWant = null;
+  if (!l) return;
+  const seg = segs[l.i];
+  peekBusy = true;
+  let over = false;
+  const done = (paint) => {
+    if (over) return;
+    over = true;
+    clearTimeout(guard);
+    vp.onseeked = vp.onloadedmetadata = vp.onerror = null;
+    if (paint && vp.videoWidth) {
+      const c = $('peekCv');
+      c.height = Math.round((c.width * vp.videoHeight) / vp.videoWidth);
+      try { c.getContext('2d').drawImage(vp, 0, 0, c.width, c.height); } catch (e) { /* кадра ещё нет */ }
+    }
+    peekBusy = false;
+    peekLoad();
+  };
+  const guard = setTimeout(() => done(false), 2500);
+  vp.onerror = () => { peekPath = null; done(false); };
+  vp.onseeked = () => done(true);
+  if (peekPath !== seg.path) {
+    peekPath = seg.path;
+    vp.onloadedmetadata = () => { vp.currentTime = l.off; };
+    vp.src = fileUrl(seg.path);
+  } else {
+    vp.currentTime = l.off;
+  }
+}
 
 async function refresh(force = false) {
   // Свёрнутое окно не опрашивает диск.
@@ -668,6 +775,7 @@ async function refresh(force = false) {
     marks = await invoke('get_marks');
     tagGames();
     buildWindows();
+    showMarkBox();
     draw();
   } catch (e) { /* приложение ещё запускается */ }
 }
@@ -784,11 +892,15 @@ function presetRow(p) {
   row.innerHTML = '<input type="checkbox" data-k="enabled" title="' + t('Записывать эту игру') + '">' +
     '<input type="text" data-k="name" placeholder="' + t('Название') + '">' +
     '<input type="text" data-k="exe" placeholder="game.exe">' +
+    '<select data-k="q" title="' + t('Качество записи этой игры') + '"></select>' +
     '<button type="button" title="' + t('Удалить') + '">✕</button>';
   const f = (k) => row.querySelector('[data-k="' + k + '"]');
   f('enabled').checked = p.enabled;
   f('name').value = p.name;
   f('exe').value = p.exe.join(', ');
+  const own = p.bitrate_kbps || 0;
+  const levels = [[0, t('Общее')], ...QUALITY.map(([v, label]) => [v, t(label).split(' · ')[0]])];
+  fillSelect(f('q'), levels.some(([v]) => v === own) ? levels : [...levels, [own, own + t(' кбит/с')]], own);
   row.preset = p; // источник и монитор остаются как были
   row.querySelector('button').onclick = () => row.remove();
   return row;
@@ -875,6 +987,17 @@ $('btnSettings').onclick = async () => {
   fillAddGame();
   showTab('general');
   // Пока открыты настройки, глобальные клавиши отключены, чтобы их можно было ввести заново.
+  let busy = [];
+  try { busy = await invoke('hotkey_problems'); } catch (e) { /* пометок не будет */ }
+  let anyBusy = false;
+  for (const k of ['hotkey_replay', 'hotkey_save', 'hotkey_mark']) {
+    const bad = !!field(k).value && busy.includes(field(k).value);
+    anyBusy = anyBusy || bad;
+    field(k).classList.toggle('bad', bad);
+    field(k).title = bad ? t('Занята другой программой, выбери другую') : '';
+    field(k).onfocus = () => { field(k).classList.remove('bad'); field(k).title = ''; };
+  }
+  $('setNav').querySelector('[data-tab="keys"]').classList.toggle('warn', anyBusy);
   invoke('pause_hotkeys', { on: true });
   $('dlg').showModal();
 };
@@ -920,7 +1043,7 @@ $('btnApply').onclick = async () => {
   next.fps = +field('fps').value;
   next.presets = [...$('presets').children].map((row) => {
     const f = (k) => row.querySelector('[data-k="' + k + '"]');
-    return { ...row.preset, enabled: f('enabled').checked, name: f('name').value.trim() || t('Без названия'), exe: list(f('exe').value) };
+    return { ...row.preset, enabled: f('enabled').checked, bitrate_kbps: +f('q').value, name: f('name').value.trim() || t('Без названия'), exe: list(f('exe').value) };
   }).filter((p) => p.exe.length);
   try {
     cfg = await invoke('set_config', { cfg: next });

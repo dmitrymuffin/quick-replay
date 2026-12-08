@@ -177,7 +177,11 @@ struct Engine {
     inactive_since: Option<Instant>,
     retry_at: Option<Instant>,
     /// Сколько раз подряд OBS принял команду старта, но запись не началась.
-    start_fails: u8,
+    start_fails: u32,
+    /// Битрейт, с которым OBS настроен сейчас. У игры он может быть свой.
+    applied_bitrate: u32,
+    /// Другая игра из списка вышла на передний план на том же мониторе: название и с какого момента.
+    game_cand: Option<(String, Instant)>,
     /// Заголовок окна игры, которое было активным в прошлый раз.
     last_title: String,
     manual_pending: Option<Instant>,
@@ -314,6 +318,10 @@ impl Engine {
 
     fn ensure_setup(&mut self, c: &Config, launch: bool) -> Result<()> {
         self.ensure_obs(launch)?;
+        // У следующей игры другое качество: OBS нужно настроить заново.
+        if self.setup_ok && !self.recording && self.applied_bitrate != c.bitrate_kbps {
+            self.setup_ok = false;
+        }
         if !self.setup_ok {
             // Неудачную настройку не повторяем чаще раза в 4 секунды.
             let now = Instant::now();
@@ -327,6 +335,8 @@ impl Engine {
                 Ok(()) => {
                     self.setup_ok = true;
                     self.setup_fail = None;
+                    self.applied_bitrate = c.bitrate_kbps;
+                    crate::tools::log(&format!("OBS настроен: кодировщик {}, {} кбит/с", self.encoder, c.bitrate_kbps));
                 }
                 Err(e) if self.we_launched && self.obs.as_ref().map(|o| o.broken).unwrap_or(false) => {
                     // OBS перестал отвечать посреди настройки: обычно это модальный диалог
@@ -599,6 +609,15 @@ impl Engine {
             .find(|p| p.enabled && !fg.exe.is_empty() && p.exe.iter().any(|e| *e == fg.exe))
             // Игра на мониторе, с которого писать запрещено, считается неактивной.
             .filter(|_| !c.monitors_off.iter().any(|m| *m == fg.mon_id));
+        // Дальше действуют настройки с качеством этой игры, если оно у неё своё.
+        let own;
+        let c = match matched.map(|p| p.bitrate_kbps).filter(|b| *b > 0) {
+            Some(b) => {
+                own = Config { bitrate_kbps: b, ..c.clone() };
+                &own
+            }
+            None => c,
+        };
         {
             let mut main = obs::MAIN_MONITOR.lock().unwrap();
             if *main != c.main_monitor {
@@ -698,8 +717,20 @@ impl Engine {
                 }
             } else {
                 self.cand = None;
+                // Монитор тот же, а игра другая: через две секунды отрезок получает её название.
+                if self.preset.as_deref() == Some(p.name.as_str()) {
+                    self.game_cand = None;
+                } else if matches!(&self.game_cand, Some((n, since)) if *n == p.name && now - *since >= Duration::from_secs(2)) {
+                    let name = p.name.clone();
+                    self.open_session(&name);
+                    self.preset = Some(name);
+                    self.game_cand = None;
+                } else if !matches!(&self.game_cand, Some((n, _)) if *n == p.name) {
+                    self.game_cand = Some((p.name.clone(), now));
+                }
             }
         } else {
+            self.game_cand = None;
             self.active_since = None;
             self.cand = None;
             self.hold = false;
@@ -851,6 +882,8 @@ pub fn run(
         inactive_since: None,
         retry_at: None,
         start_fails: 0,
+        applied_bitrate: 0,
+        game_cand: None,
         last_title: String::new(),
         manual_pending: None,
         idle_since: None,

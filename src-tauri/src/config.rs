@@ -13,6 +13,8 @@ pub struct Preset {
     /// "follow" — монитор активного окна, "fixed" — монитор с номером fixed_monitor.
     pub monitor: String,
     pub fixed_monitor: usize,
+    /// Битрейт записи этой игры, кбит/с. 0 — общий из настроек.
+    pub bitrate_kbps: u32,
 }
 
 impl Default for Preset {
@@ -24,6 +26,7 @@ impl Default for Preset {
             source: "display".into(),
             monitor: "follow".into(),
             fixed_monitor: 0,
+            bitrate_kbps: 0,
         }
     }
 }

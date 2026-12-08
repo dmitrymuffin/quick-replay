@@ -138,9 +138,6 @@ struct Marks {
 #[tauri::command(async)]
 fn get_status(app: State<AppState>) -> Status {
     let mut s = app.status.lock().unwrap().clone();
-    if s.error.is_none() {
-        s.error = app.hotkey_err.lock().unwrap().clone();
-    }
     // Наличие ffmpeg проверяется редко: это запуск двух процессов.
     let mut ff = app.ffmpeg_ok.lock().unwrap();
     let stale = match *ff {
@@ -354,9 +351,20 @@ fn pick_folder(start: String) -> Option<String> {
     dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Клавиши, которые не удалось занять: их уже держит другая программа. Для окна настроек.
+#[tauri::command]
+fn hotkey_problems(app: State<AppState>) -> Vec<String> {
+    let e = app.hotkey_err.lock().unwrap().clone().unwrap_or_default();
+    e.split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// Настройки открыты: глобальные клавиши отключены, повторная регистрация ждёт.
+static HOTKEYS_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Отключает глобальные клавиши на время, пока открыты настройки, и включает обратно.
 #[tauri::command]
 fn pause_hotkeys(handle: AppHandle, on: bool) {
+    HOTKEYS_PAUSED.store(on, std::sync::atomic::Ordering::Relaxed);
     if on {
         let _ = handle.global_shortcut().unregister_all();
     } else {
@@ -507,6 +515,12 @@ fn apply_autostart(on: bool) {
 }
 
 fn apply_hotkeys(app: &AppHandle) {
+    register_hotkeys(app, 3);
+}
+
+/// Занимает глобальные клавиши. Клавиша бывает занята недолго, например прошлой копией
+/// программы сразу после обновления, поэтому неудача повторяется ещё несколько раз.
+fn register_hotkeys(app: &AppHandle, retries: u32) {
     let st = app.state::<AppState>();
     let c = st.cfg.lock().unwrap().clone();
     let gs = app.global_shortcut();
@@ -521,13 +535,25 @@ fn apply_hotkeys(app: &AppHandle) {
         match text.parse::<Shortcut>() {
             Ok(sc) => match gs.register(sc) {
                 Ok(()) => map.push((sc, act)),
-                Err(_) => errs.push(format!("клавиша {text} занята другой программой")),
+                Err(_) => errs.push(text.to_string()),
             },
-            Err(_) => errs.push(format!("не удалось разобрать клавишу «{text}»")),
+            Err(_) => errs.push(text.to_string()),
         }
     }
     *st.hotkeys.lock().unwrap() = map;
-    *st.hotkey_err.lock().unwrap() = if errs.is_empty() { None } else { Some(errs.join("; ")) };
+    if !errs.is_empty() {
+        tools::log(&format!("клавиши заняты другой программой: {}", errs.join(", ")));
+        if retries > 0 {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                if !HOTKEYS_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                    register_hotkeys(&app, retries - 1);
+                }
+            });
+        }
+    }
+    *st.hotkey_err.lock().unwrap() = if errs.is_empty() { None } else { Some(errs.join("\n")) };
 }
 
 fn run_hotkey(app: AppHandle, act: u8) {
@@ -649,6 +675,7 @@ fn main() {
             open_clip,
             delete_clip,
             pause_hotkeys,
+            hotkey_problems,
             check_update,
             install_update,
             reveal

@@ -39,19 +39,28 @@
       <button id="btnZoom" style="display:none" title="Сбросить увеличение (двойной клик по видео)"></button>
       <input id="vol" type="range" min="0" max="1" step="0.01" value="1" title="Громкость">
       <span class="grow"></span>
-      <select id="clipSize" title="Размер клипа">
-        <option value="">Оригинал</option>
-        <option value="10">до 10 МБ</option>
-        <option value="25">до 25 МБ</option>
-        <option value="50">до 50 МБ</option>
-        <option value="100">до 100 МБ</option>
-        <option value="500">до 500 МБ</option>
+      <select id="clipSize" title="Сжать клип при сохранении, чтобы он влез в лимит мессенджера">
+        <option value="">Без сжатия</option>
+        <option value="10">Сжать до 10 МБ</option>
+        <option value="25">Сжать до 25 МБ</option>
+        <option value="50">Сжать до 50 МБ</option>
+        <option value="100">Сжать до 100 МБ</option>
+        <option value="500">Сжать до 500 МБ</option>
       </select>
       <button id="btnSave" class="primary" disabled>Сохранить клип</button>
       <span id="winBox" hidden>
-        <button id="btnWinPrev" title="К предыдущему отрезку этого окна">‹</button>
-        <select id="winFilter" title="Найти отрезки, где было активно это окно игры"></select>
-        <button id="btnWinNext" title="К следующему отрезку этого окна">›</button>
+        <button id="btnWinPrev" title="К предыдущему отрезку этого окна" hidden>‹</button>
+        <button id="btnWin" title="Найти отрезки, где было активно это окно игры">Окна</button>
+        <button id="btnWinNext" title="К следующему отрезку этого окна" hidden>›</button>
+        <div id="winPop" hidden>
+          <input id="winSearch" type="text" placeholder="Поиск">
+          <div id="winList"></div>
+        </div>
+      </span>
+      <span id="markBox" hidden>
+        <button id="btnMarkPrev" title="К предыдущей метке (клавиша [)">‹</button>
+        <i></i>
+        <button id="btnMarkNext" title="К следующей метке (клавиша ])">›</button>
       </span>
       <button id="btnLatest" title="Перейти к последнему моменту записи">Сейчас</button>
       <button id="btnFit" title="Показать весь таймлайн">Весь таймлайн</button>
@@ -101,7 +110,7 @@
           <div id="monitors"></div>
         </section>
         <section data-tab="games" hidden>
-          <div class="game head"><span></span><span>Игра</span><span>Файл программы</span><span></span></div>
+          <div class="game head"><span></span><span>Игра</span><span>Файл программы</span><span>Качество</span><span></span></div>
           <div id="presets"></div>
           <select id="addGame" title="Запущенные сейчас программы"></select>
         </section>
@@ -141,6 +150,8 @@
     </div>
   </div>
 
+  <div id="peek" hidden><canvas id="peekCv" width="240" height="135"></canvas><div id="peekText"></div></div>
+  <video id="vp" muted preload="auto"></video>
   <div id="toast"></div>
   <script src="i18n.js"></script>
   <script src="app.js"></script>
