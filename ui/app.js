@@ -1071,5 +1071,8 @@ setInterval(poll, 1000);
 // Надпись на кнопке обновления не должна устаревать: проверка повторяется раз в час и при показе окна.
 setInterval(checkUpdate, 3600000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+// Окно из трея не всегда сообщает о показе, поэтому проверяем и при переходе в окно, не чаще раза в минуту.
+let updAsked = 0;
+window.addEventListener('focus', () => { if (Date.now() - updAsked > 60000) { updAsked = Date.now(); checkUpdate(); } });
 setInterval(refresh, 5000);
 requestAnimationFrame(frame);
