@@ -127,6 +127,20 @@ pub fn enable_websocket() -> Result<bool> {
 
 /// Дописывает в журнал программы последние строки журнала OBS: по ним видно, почему он
 /// не начал запись или завис.
+/// Говорит ли конец журнала OBS, что он не смог создать файл записи.
+pub fn cannot_open_file() -> bool {
+    let Ok(rd) = std::fs::read_dir(obs_dir().join("logs")) else { return false };
+    let newest = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .max_by_key(|(t, _)| *t);
+    let Some((_, path)) = newest else { return false };
+    let Ok(bytes) = std::fs::read(&path) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(6)..].iter().any(|l| l.contains("Unable to open file"))
+}
+
 pub fn log_tail(lines: usize) {
     let Ok(rd) = std::fs::read_dir(obs_dir().join("logs")) else { return };
     let newest = rd
@@ -432,8 +446,16 @@ fn output_size(w: i32, h: i32) -> (i32, i32) {
 
 /// Создаёт и настраивает отдельный профиль и коллекцию сцен. Чужие профили не меняет.
 pub fn setup(obs: &mut Obs, c: &Config, encoder: &str) -> Result<()> {
-    std::fs::create_dir_all(&c.cache_dir)?;
-    std::fs::create_dir_all(&c.clips_dir)?;
+    std::fs::create_dir_all(&c.cache_dir).map_err(|e| anyhow!("не удалось создать папку записи {}: {e}", c.cache_dir))?;
+    let _ = std::fs::create_dir_all(&c.clips_dir);
+    // Если в папку нельзя писать, запись не начнётся: говорим об этом сразу и понятно.
+    let probe = std::path::Path::new(&c.cache_dir).join(".quick-replay-test");
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+        }
+        Err(e) => bail!("в папку записи нельзя писать ({}): {e}. Выбери другую в настройках", c.cache_dir),
+    }
     if obs.recording()? {
         bail!("в OBS уже идёт запись, настройка отложена");
     }

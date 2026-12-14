@@ -180,6 +180,10 @@ struct Engine {
     start_fails: u32,
     /// Битрейт, с которым OBS настроен сейчас. У игры он может быть свой.
     applied_bitrate: u32,
+    /// Когда OBS в последний раз не смог создать файл записи.
+    folder_fail: Option<Instant>,
+    /// Когда в последний раз прятали открепленные панели OBS.
+    last_panel_hide: Option<Instant>,
     /// Другая игра из списка вышла на передний план на том же мониторе: название и с какого момента.
     game_cand: Option<(String, Instant)>,
     /// Заголовок окна игры, которое было активным в прошлый раз.
@@ -357,6 +361,13 @@ impl Engine {
     }
 
     fn start(&mut self, c: &Config, name: &str, t: &Target) -> Result<()> {
+        // После отказа из-за папки записи следующая попытка не раньше чем через 20 секунд.
+        if let Some(t0) = self.folder_fail {
+            if t0.elapsed() < Duration::from_secs(20) {
+                return Err(anyhow!("OBS не может писать в папку записи ({}). Выбери другую в настройках", c.cache_dir));
+            }
+            self.folder_fail = None;
+        }
         // Прошлая запись ещё дописывается: новую начинать рано.
         if self.stopping.is_some() {
             self.last_poll = None;
@@ -384,6 +395,15 @@ impl Engine {
                 active = true;
                 break;
             }
+        }
+        if !active && obs::cannot_open_file() {
+            // Дело не в кодировщике: OBS не смог создать файл. Перезапуск OBS тут не поможет.
+            crate::tools::log(&format!("OBS не может создать файл в папке записи {}", c.cache_dir));
+            obs::log_tail(3);
+            let _ = obs::idle(o);
+            self.start_fails = 0;
+            self.folder_fail = Some(Instant::now());
+            return Err(anyhow!("OBS не может писать в папку записи ({}). Выбери другую в настройках", c.cache_dir));
         }
         if !active {
             self.start_fails += 1;
@@ -598,6 +618,15 @@ impl Engine {
     fn tick(&mut self, c: &Config) {
         let now = Instant::now();
         let fg = win::foreground().unwrap_or_default();
+        // OBS, запущенный нами в трее, иногда показывает открепленные панели поверх рабочего
+        // стола. Пока его главное окно не открыто, прячем их.
+        if self.we_launched && self.last_panel_hide.map(|t| now - t > Duration::from_secs(2)).unwrap_or(true) {
+            self.last_panel_hide = Some(now);
+            let n = win::hide_floating_panels("obs64.exe");
+            if n > 0 {
+                crate::tools::log(&format!("спрятаны открепленные панели OBS: {n}"));
+            }
+        }
         if self.poll_stopping() {
             return;
         }
@@ -883,6 +912,8 @@ pub fn run(
         retry_at: None,
         start_fails: 0,
         applied_bitrate: 0,
+        folder_fail: None,
+        last_panel_hide: None,
         game_cand: None,
         last_title: String::new(),
         manual_pending: None,

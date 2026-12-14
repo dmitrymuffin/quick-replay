@@ -86,6 +86,8 @@ const EN_BACK = Object.entries({
   'новых версий нет': 'no new versions', 'занята другой программой': 'is taken by another program',
   'не удалось разобрать клавишу': 'could not read the key', 'клавиша': 'key', 'кодировщик': 'encoder', 'ошибка': 'error', 'код': 'code',
   'нет связи с приложением': 'no connection to the app',
+  'OBS не может писать в папку записи': 'OBS cannot write to the recording folder', 'в папку записи нельзя писать': 'the recording folder is not writable',
+  'не удалось создать папку записи': 'could not create the recording folder', 'Выбери другую в настройках': 'Pick another one in settings',
 }).sort((a, b) => b[0].length - a[0].length);
 
 const t = (s) => (LANG === 'en' && EN[s] !== undefined ? EN[s] : s);

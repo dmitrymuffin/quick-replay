@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, ShowWindow, MB_ICONHAND, MB_OK, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNOACTIVATE,
+    SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Storage::FileSystem::{
@@ -159,20 +159,45 @@ unsafe fn file_description(path: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Есть ли у процесса с таким именем видимое окно (например, открыт ли интерфейс OBS).
-pub fn has_visible_window(exe: &str) -> bool {
-    unsafe {
-        let mut cur = FindWindowExW(None, None, PCWSTR::null(), PCWSTR::null());
-        while let Ok(hwnd) = cur {
-            if hwnd.0.is_null() {
-                break;
-            }
-            if IsWindowVisible(hwnd).as_bool() && exe_of(hwnd) == exe {
-                return true;
-            }
-            cur = FindWindowExW(None, Some(hwnd), PCWSTR::null(), PCWSTR::null());
+/// Видимые окна процесса с таким именем: обычные (главное окно, диалоги) и окна-инструменты
+/// (в OBS это открепленные панели, которые видны, даже когда сам OBS свёрнут в трей).
+unsafe fn visible_windows(exe: &str) -> (Vec<HWND>, Vec<HWND>) {
+    let (mut normal, mut tools) = (vec![], vec![]);
+    let mut cur = FindWindowExW(None, None, PCWSTR::null(), PCWSTR::null());
+    while let Ok(hwnd) = cur {
+        if hwnd.0.is_null() {
+            break;
         }
-        false
+        if IsWindowVisible(hwnd).as_bool() && exe_of(hwnd) == exe {
+            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+                tools.push(hwnd);
+            } else {
+                normal.push(hwnd);
+            }
+        }
+        cur = FindWindowExW(None, Some(hwnd), PCWSTR::null(), PCWSTR::null());
+    }
+    (normal, tools)
+}
+
+/// Есть ли у процесса с таким именем видимое окно (например, открыт ли интерфейс OBS).
+/// Открепленные панели не считаются: они бывают видны и у OBS, свёрнутого в трей.
+pub fn has_visible_window(exe: &str) -> bool {
+    unsafe { !visible_windows(exe).0.is_empty() }
+}
+
+/// Прячет открепленные панели процесса, если его главное окно не показано.
+/// Возвращает, сколько панелей спрятано.
+pub fn hide_floating_panels(exe: &str) -> usize {
+    unsafe {
+        let (normal, tools) = visible_windows(exe);
+        if !normal.is_empty() {
+            return 0;
+        }
+        for h in &tools {
+            let _ = ShowWindow(*h, SW_HIDE);
+        }
+        tools.len()
     }
 }
 

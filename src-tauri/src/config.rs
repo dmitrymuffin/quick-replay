@@ -183,6 +183,16 @@ pub fn normalize(mut c: Config) -> Config {
     for p in &mut c.presets {
         lower(&mut p.exe);
     }
+    // Прямо в корень диска не пишем: OBS часто не может создать там файл, а чистка старых
+    // записей не должна работать среди чужих файлов. Вместо корня берётся подпапка.
+    let own = |dir: &mut String, name: &str| {
+        let t = dir.trim().trim_end_matches(['\\', '/']);
+        if t.len() == 2 && t.ends_with(':') {
+            *dir = format!("{t}\\Quick Replay\\{name}");
+        }
+    };
+    own(&mut c.cache_dir, "cache");
+    own(&mut c.clips_dir, "clips");
     c.segment_minutes = c.segment_minutes.clamp(1, 30);
     c.fps = c.fps.clamp(15, 240);
     c.bitrate_kbps = c.bitrate_kbps.clamp(1000, 150_000);
@@ -214,4 +224,19 @@ pub fn save(c: &Config) -> anyhow::Result<()> {
     }
     std::fs::write(p, serde_json::to_string_pretty(c)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_root_becomes_own_folder() {
+        let c = normalize(Config { cache_dir: "D:\\".into(), clips_dir: "E:".into(), ..Config::default() });
+        assert_eq!(c.cache_dir, "D:\\Quick Replay\\cache");
+        assert_eq!(c.clips_dir, "E:\\Quick Replay\\clips");
+        let c = normalize(Config { cache_dir: "D:/".into(), clips_dir: "D:\\Video\\Clips".into(), ..Config::default() });
+        assert_eq!(c.cache_dir, "D:\\Quick Replay\\cache");
+        assert_eq!(c.clips_dir, "D:\\Video\\Clips");
+    }
 }
