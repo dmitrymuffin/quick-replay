@@ -396,7 +396,8 @@ fn encoder_spec(kind: &str, c: &Config) -> (&'static str, String) {
         _ => (
             "obs_x264",
             json!({ "rate_control": "VBR", "bitrate": b, "buffer_size": max, "keyint_sec": 1,
-                    "preset": "veryfast", "profile": "high" }),
+                    "preset": if light { "ultrafast" } else { "veryfast" },
+                    "profile": if light { "baseline" } else { "high" } }),
         ),
     };
     (id, serde_json::to_string_pretty(&settings).unwrap())
