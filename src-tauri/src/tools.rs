@@ -89,6 +89,28 @@ fn obs_supports(kind: &str) -> Option<bool> {
     })
 }
 
+/// Пишет в журнал, на чём основан выбор кодировщика: видеокарты и ответ собственной
+/// проверки OBS (версия драйвера, поддержка NVENC и причина отказа, если она названа).
+pub fn log_encoder_facts() {
+    log(&format!("видеокарты: {}", gpu_names().trim().replace('\n', ", ")));
+    let Some(dir) = OBS_DIR.lock().unwrap().clone() else { return };
+    for (kind, _, _) in HARDWARE {
+        let exe = dir.join("bin").join("64bit").join(format!("obs-{kind}-test.exe"));
+        let Some(bin) = exe.parent() else { continue };
+        let Ok(out) = Command::new(&exe).current_dir(bin).creation_flags(NO_WINDOW).output() else { continue };
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        // Только общая часть ответа: до описания отдельных кодеков.
+        let mut facts: Vec<&str> = vec![];
+        for (i, line) in text.lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {
+            if i > 0 && line.starts_with('[') && *kind == *"nvenc" || facts.len() >= 14 {
+                break;
+            }
+            facts.push(line);
+        }
+        log(&format!("проверка OBS для {kind}: {}", if facts.is_empty() { "ответа нет".into() } else { facts.join(" ") }));
+    }
+}
+
 static PROBED: std::sync::Mutex<Option<Vec<&'static str>>> = std::sync::Mutex::new(None);
 static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

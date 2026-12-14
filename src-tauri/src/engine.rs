@@ -930,6 +930,7 @@ pub fn run(
             crate::tools::log(&format!("найден OBS {v}, нужен {} или новее", obs::MIN_VERSION));
         }
         crate::tools::set_obs_dir(dir.clone());
+        crate::tools::log_encoder_facts();
         crate::tools::log(&format!(
             "запуск {}: OBS {}, кодировщики {:?}, выбран {}, перегружены {:?}, ffmpeg {}",
             env!("CARGO_PKG_VERSION"),
