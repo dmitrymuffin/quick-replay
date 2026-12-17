@@ -35,7 +35,7 @@ header { border-bottom: 1px solid var(--line); }
 #dot.rec { background: var(--rec); box-shadow: 0 0 8px var(--rec); }
 #state { font-weight: 600; }
 #fg { color: var(--dim); }
-#err { color: #ffb05c; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#err { cursor: pointer; color: #ffb05c; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #stage { flex: 1; min-height: 0; position: relative; background: #000; overflow: hidden; }
 #stage video {
@@ -210,3 +210,15 @@ select#clipSize { padding: 5px 6px; width: auto; }
 #setNav button.warn::after { content: ' •'; color: #d08a3a; }
 #winBox, #markBox { flex: none; }
 #winBox #btnWin { flex: none; width: auto; min-width: 56px; padding: 5px 10px; }
+/* ---------- проверка ---------- */
+#checks .check { display: grid; grid-template-columns: 10px 120px 1fr; gap: 10px; padding: 7px 0; border-bottom: 1px solid #1d1f26; }
+#checks i { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #5a5e6b; }
+#checks .ok i { background: #4caf72; }
+#checks .warn i { background: #e0a03c; }
+#checks .bad i { background: #e5534b; }
+#checks .wait i { animation: setup-pulse 1.2s ease-in-out infinite; }
+#checks div div { min-width: 0; overflow-wrap: anywhere; color: #b9bcc6; user-select: text; }
+#checks p { margin: 2px 0 0; color: #ffb05c; }
+.checkActions { display: flex; gap: 8px; position: sticky; bottom: -18px; padding: 12px 0 18px; background: #272a33; }
+.checkActions button { padding: 6px 12px; }
+#btnSetupReport { width: 100%; padding: 8px; margin-top: 8px; }

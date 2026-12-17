@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod diag;
 mod engine;
 mod obs;
 mod segments;
@@ -394,10 +395,37 @@ fn list_programs() -> Vec<(String, String)> {
     list
 }
 
-/// Показывает файл журнала в проводнике.
+/// Проверка по пунктам для окна настроек.
 #[tauri::command(async)]
-fn reveal_log() {
-    reveal(config::path().with_file_name("log.txt").to_string_lossy().into_owned());
+fn diagnose(app: State<AppState>) -> Vec<diag::Check> {
+    let cfg = app.cfg.lock().unwrap().clone();
+    let busy = hotkey_problems(app.clone());
+    diag::checks(&cfg, Some(&get_status(app)), &busy)
+}
+
+/// Забывает прошлые неудачи и делает пробную запись заново.
+#[tauri::command]
+fn recheck(app: State<AppState>) {
+    app.send(Cmd::Recheck);
+}
+
+/// Собирает отчёт для того, кто помогает разобраться, и показывает файл в проводнике.
+#[tauri::command(async)]
+fn make_report(app: State<AppState>) -> Result<(), String> {
+    let cfg = app.cfg.lock().unwrap().clone();
+    let busy = hotkey_problems(app.clone());
+    let text = diag::report(&cfg, Some(&get_status(app)), &busy);
+    let path = diag::report_path();
+    // С меткой UTF-8 русский текст правильно открывается в любом редакторе.
+    std::fs::write(&path, format!("\u{feff}{text}")).map_err(|e| e.to_string())?;
+    reveal(path.to_string_lossy().into_owned());
+    Ok(())
+}
+
+/// Ошибка в окне программы: попадает в общий журнал.
+#[tauri::command(async)]
+fn ui_error(text: String) {
+    tools::log(&format!("ошибка окна: {}", text.chars().take(400).collect::<String>()));
 }
 
 #[tauri::command(async)]
@@ -631,11 +659,13 @@ fn main() {
     // Диагностика окружения: quick-replay --diag
     if args.get(1).map(String::as_str) == Some("--diag") {
         let c = config::load();
-        println!("obs_dir: {:?}", obs::install_dir(&c.obs_dir));
-        println!("websocket_enabled: {}", obs::websocket_enabled());
-        println!("obs_version: {:?}, usable: {:?}", obs::install_dir(&c.obs_dir).and_then(|d| obs::version(&d)), obs::usable_dir(&c.obs_dir));
+        tools::set_obs_dir(obs::usable_dir(&c.obs_dir).0);
+        println!("{}", diag::report(&c, None, &[]));
         return;
     }
+
+    // Любой внутренний сбой оставляет след в журнале.
+    std::panic::set_hook(Box::new(|info| tools::log(&format!("ВНУТРЕННИЙ СБОЙ: {info}"))));
 
     let cfg = Arc::new(Mutex::new(config::load()));
     let status = Arc::new(Mutex::new(Status::default()));
@@ -676,7 +706,10 @@ fn main() {
             setup_run,
             pick_folder,
             list_programs,
-            reveal_log,
+            diagnose,
+            recheck,
+            make_report,
+            ui_error,
             list_clips,
             set_mark,
             list_monitors,
@@ -748,7 +781,16 @@ fn main() {
             apply_autostart(app.state::<AppState>().cfg.lock().unwrap().autostart);
 
             let (e_cfg, e_status, e_activity, e_rx) = engine_parts;
-            std::thread::spawn(move || engine::run(e_cfg, e_status, e_activity, e_rx));
+            std::thread::spawn(move || {
+                let st = e_status.clone();
+                let run = std::panic::AssertUnwindSafe(|| engine::run(e_cfg, e_status, e_activity, e_rx));
+                if std::panic::catch_unwind(run).is_err() {
+                    let mut s = st.lock().unwrap_or_else(|p| p.into_inner());
+                    s.recording = false;
+                    s.error = Some("внутренний сбой, записи нет: закрой программу через трей и запусти снова".into());
+                    s.problem = s.error.clone();
+                }
+            });
 
             let handle = app.handle().clone();
             std::thread::spawn(move || window_keeper(handle));
@@ -776,7 +818,12 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("ошибка запуска приложения")
+        .unwrap_or_else(|e| {
+            let log = config::path().with_file_name("log.txt");
+            tools::log(&format!("программа не запустилась: {e}"));
+            win::error_box(&format!("Программа не запустилась: {e}\n\nЖурнал: {}", log.display()));
+            std::process::exit(1);
+        })
         .run(|_app, event| {
             // Закрытие окна выгружает интерфейс, а слежение и запись продолжаются в трее.
             if let RunEvent::ExitRequested { api, code, .. } = event {

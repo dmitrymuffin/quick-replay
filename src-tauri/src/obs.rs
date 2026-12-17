@@ -125,35 +125,62 @@ pub fn enable_websocket() -> Result<bool> {
     Ok(changed)
 }
 
-/// Дописывает в журнал программы последние строки журнала OBS: по ним видно, почему он
-/// не начал запись или завис.
-/// Говорит ли конец журнала OBS, что он не смог создать файл записи.
-pub fn cannot_open_file() -> bool {
-    let Ok(rd) = std::fs::read_dir(obs_dir().join("logs")) else { return false };
-    let newest = rd
+/// Самый свежий журнал OBS: путь и текст.
+pub fn newest_log() -> Option<(PathBuf, String)> {
+    let rd = std::fs::read_dir(obs_dir().join("logs")).ok()?;
+    let (_, path) = rd
         .flatten()
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .max_by_key(|(t, _)| *t);
-    let Some((_, path)) = newest else { return false };
-    let Ok(bytes) = std::fs::read(&path) else { return false };
-    let text = String::from_utf8_lossy(&bytes);
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(6)..].iter().any(|l| l.contains("Unable to open file"))
+        .max_by_key(|(t, _)| *t)?;
+    let bytes = std::fs::read(&path).ok()?;
+    Some((path, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-pub fn log_tail(lines: usize) {
-    let Ok(rd) = std::fs::read_dir(obs_dir().join("logs")) else { return };
-    let newest = rd
-        .flatten()
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .max_by_key(|(t, _)| *t);
-    let Some((_, path)) = newest else { return };
-    let Ok(bytes) = std::fs::read(&path) else { return };
-    let text = String::from_utf8_lossy(&bytes);
+fn last_lines(text: &str, n: usize) -> Vec<&str> {
     let all: Vec<&str> = text.lines().collect();
-    for line in &all[all.len().saturating_sub(lines)..] {
+    all[all.len().saturating_sub(n)..].to_vec()
+}
+
+/// Говорит ли конец журнала OBS, что он не смог создать файл записи.
+pub fn cannot_open_file() -> bool {
+    newest_log().map(|(_, t)| last_lines(&t, 6).iter().any(|l| l.contains("Unable to open file"))).unwrap_or(false)
+}
+
+/// Последняя жалоба в тексте журнала OBS, без отметки времени.
+fn complaint_in(text: &str) -> Option<String> {
+    const WORDS: [&str; 7] = ["unable to", "failed", "error", "could not", "unsupported", "not supported", "cannot"];
+    let line = last_lines(text, 25).into_iter().rev().find(|l| {
+        let low = l.to_lowercase();
+        // Строки про уже настроенный кодировщик бывают при любом повторе и ни о чём не говорят.
+        WORDS.iter().any(|w| low.contains(w)) && !low.contains("after the encoder has been initialized")
+    })?;
+    let line = line.trim();
+    let rest = match line.split_once(": ") {
+        Some((stamp, rest)) if stamp.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') => rest,
+        _ => line,
+    };
+    Some(rest.trim().chars().take(180).collect())
+}
+
+/// Что сам OBS написал о причине сбоя. Пусто, если он ничего не написал.
+pub fn complaint() -> Option<String> {
+    complaint_in(&newest_log()?.1)
+}
+
+/// Какой журнал OBS и сколько его строк уже переписано в наш.
+static COPIED: std::sync::Mutex<Option<(PathBuf, usize)>> = std::sync::Mutex::new(None);
+
+/// Дописывает в журнал программы последние строки журнала OBS: по ним видно, почему он
+/// не начал запись или завис. Уже переписанные строки не повторяются.
+pub fn log_tail(lines: usize) {
+    let Some((path, text)) = newest_log() else { return };
+    let total = text.lines().count();
+    let mut copied = COPIED.lock().unwrap();
+    let seen = copied.as_ref().filter(|(p, n)| *p == path && *n <= total).map(|(_, n)| *n).unwrap_or(0);
+    for line in text.lines().skip(seen.max(total.saturating_sub(lines))) {
         crate::tools::log(&format!("    OBS: {}", line.chars().take(200).collect::<String>()));
     }
+    *copied = Some((path, total));
 }
 
 /// OBS, который ещё ни разу не запускался, при первом старте показывает мастер автонастройки.
@@ -224,6 +251,16 @@ pub fn restore_user(obs: &mut Obs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Порт, на котором OBS ждёт команды.
+pub fn ws_port() -> u16 {
+    ws_settings().0
+}
+
+/// Отвечает ли кто-нибудь на этом порту. Имеет смысл, когда OBS не запущен.
+pub fn port_busy(port: u16) -> bool {
+    TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(400)).is_ok()
 }
 
 fn ws_settings() -> (u16, String) {
@@ -447,15 +484,10 @@ fn output_size(w: i32, h: i32) -> (i32, i32) {
 
 /// Создаёт и настраивает отдельный профиль и коллекцию сцен. Чужие профили не меняет.
 pub fn setup(obs: &mut Obs, c: &Config, encoder: &str) -> Result<()> {
-    std::fs::create_dir_all(&c.cache_dir).map_err(|e| anyhow!("не удалось создать папку записи {}: {e}", c.cache_dir))?;
     let _ = std::fs::create_dir_all(&c.clips_dir);
     // Если в папку нельзя писать, запись не начнётся: говорим об этом сразу и понятно.
-    let probe = std::path::Path::new(&c.cache_dir).join(".quick-replay-test");
-    match std::fs::write(&probe, b"") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-        }
-        Err(e) => bail!("в папку записи нельзя писать ({}): {e}. Выбери другую в настройках", c.cache_dir),
+    if let Err(e) = crate::tools::can_write(&c.cache_dir) {
+        bail!("в папку записи нельзя писать ({}): {e}. Выбери другую в настройках", c.cache_dir);
     }
     if obs.recording()? {
         bail!("в OBS уже идёт запись, настройка отложена");
@@ -753,4 +785,19 @@ pub fn show_game(obs: &mut Obs, window: &str) -> Result<()> {
 pub fn window_string(title: &str, class: &str, exe: &str) -> String {
     let enc = |s: &str| s.replace('#', "#22").replace(':', "#3A");
     format!("{}:{}:{}", enc(title), enc(class), enc(exe))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn complaint_skips_noise() {
+        let log = [
+            "20:17:49.634: User switched to scene 'Replay Display'",
+            "20:17:49.941: [mp4 output: 'adv_file_output'] Unable to open file 'D:/a.mp4'",
+            "20:17:49.950: encoder 'x': Cannot enable GPU scaling after the encoder has been initialized",
+        ];
+        let want = "[mp4 output: 'adv_file_output'] Unable to open file 'D:/a.mp4'";
+        assert_eq!(super::complaint_in(&log.join("\n")).unwrap(), want);
+        assert_eq!(super::complaint_in("20:17:49.634: all good"), None);
+    }
 }

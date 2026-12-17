@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -184,6 +184,40 @@ unsafe fn visible_windows(exe: &str) -> (Vec<HWND>, Vec<HWND>) {
 /// Открепленные панели не считаются: они бывают видны и у OBS, свёрнутого в трей.
 pub fn has_visible_window(exe: &str) -> bool {
     unsafe { !visible_windows(exe).0.is_empty() }
+}
+
+/// Заголовки видимых обычных окон процесса: по ним видно, на каком диалоге он застрял.
+pub fn window_titles(exe: &str) -> Vec<String> {
+    unsafe {
+        visible_windows(exe)
+            .0
+            .into_iter()
+            .map(|h| {
+                let mut buf = [0u16; 200];
+                let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+                String::from_utf16_lossy(&buf[..n])
+            })
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+}
+
+/// Свободное место на диске, где лежит папка.
+pub fn free_bytes(dir: &str) -> Option<u64> {
+    let wide: Vec<u16> = dir.encode_utf16().chain(Some(0)).collect();
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None).ok()? };
+    Some(free)
+}
+
+/// Обычное окно с ошибкой: на случай, когда своё окно программа показать не может.
+pub fn error_box(text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::MessageBoxW;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (t, h) = (wide(text), wide("Quick Replay for OBS"));
+    unsafe {
+        MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(h.as_ptr()), MB_OK | MB_ICONHAND);
+    }
 }
 
 /// Прячет открепленные панели процесса, если его главное окно не показано.

@@ -13,11 +13,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const NO_WINDOW: u32 = 0x0800_0000;
+/// Сколько раз подряд пробовать пробную запись.
+pub const VERIFY_LIMIT: u32 = 8;
 
 pub enum Cmd {
     Split(mpsc::Sender<Result<(), String>>),
     Manual(bool),
     Reload,
+    /// Забыть прошлые неудачи и сделать пробную запись заново.
+    Recheck,
     Quit(mpsc::Sender<()>),
 }
 
@@ -104,6 +108,9 @@ pub struct Status {
     /// Кодировщик, который будет использован для записи.
     pub encoder: String,
     pub error: Option<String>,
+    /// Из-за чего запись не получилась в последний раз. Держится до первой удачной.
+    pub problem: Option<String>,
+    pub verify_tries: u32,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -180,8 +187,11 @@ struct Engine {
     start_fails: u32,
     /// Битрейт, с которым OBS настроен сейчас. У игры он может быть свой.
     applied_bitrate: u32,
-    /// Когда OBS в последний раз не смог создать файл записи.
-    folder_fail: Option<Instant>,
+    /// До какого момента новых попыток записи не делать и почему.
+    blocked: Option<(Instant, String)>,
+    /// Последняя причина неудачи. true — не удался сам старт записи, false — подготовка OBS.
+    problem: Option<(bool, String)>,
+    connect_err: String,
     /// Когда в последний раз прятали открепленные панели OBS.
     last_panel_hide: Option<Instant>,
     /// Другая игра из списка вышла на передний план на том же мониторе: название и с какого момента.
@@ -194,7 +204,7 @@ struct Engine {
     error: Option<String>,
 }
 
-fn obs_running() -> bool {
+pub fn obs_running() -> bool {
     Command::new("tasklist")
         .args(["/FI", "IMAGENAME eq obs64.exe", "/NH"])
         .creation_flags(NO_WINDOW)
@@ -217,7 +227,7 @@ impl Engine {
         let now = Instant::now();
         if let Some(t) = self.last_connect {
             if now - t < Duration::from_secs(1) {
-                return Err(anyhow!("нет связи с OBS"));
+                return Err(anyhow!("{}", self.connect_err));
             }
         }
         self.last_connect = Some(now);
@@ -252,14 +262,26 @@ impl Engine {
                     let _ = obs::enable_websocket();
                     obs::patch_profile_encoder(crate::tools::choose_encoder(&self.cfg_snapshot), &self.cfg_snapshot);
                     let bin = dir.join("bin").join("64bit");
-                    let _ = Command::new(bin.join("obs64.exe"))
-                        .current_dir(&bin)
-                        .args(["--minimize-to-tray"])
-                        .spawn();
+                    let run = Command::new(bin.join("obs64.exe")).current_dir(&bin).args(["--minimize-to-tray"]).spawn();
+                    if let Err(x) = run {
+                        self.connect_err = format!("не удалось запустить OBS: {x}");
+                        self.problem = Some((false, self.connect_err.clone()));
+                        return Err(anyhow!("{}", self.connect_err));
+                    }
                     self.we_launched = true;
                     crate::tools::log("OBS запущен в трее");
                 }
-                Err(anyhow!("нет связи с OBS: {e}"))
+                // Первые полминуты после запуска OBS ещё загружается: это не ошибка.
+                let since = self.last_launch.map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX);
+                if self.we_launched && since < 30 {
+                    self.connect_err = "OBS запускается".into();
+                } else {
+                    self.connect_err = format!("нет связи с OBS: {e}");
+                    if running {
+                        self.problem = Some((false, "OBS запущен, но не отвечает".into()));
+                    }
+                }
+                Err(anyhow!("{}", self.connect_err))
             }
         }
     }
@@ -272,7 +294,8 @@ impl Engine {
             && self.obs_dir.is_some()
             && self.active_since.is_none()
             && self.manual_pending.is_none()
-            && self.verify_tries < 8
+            && self.verify_tries < VERIFY_LIMIT
+            && self.blocked.as_ref().map(|(t, _)| Instant::now() >= *t).unwrap_or(true)
             && self.started.elapsed() > Duration::from_secs(4)
             && self.verify_after.map(|t| Instant::now() >= t).unwrap_or(true)
             && !win::has_visible_window("obs64.exe")
@@ -339,6 +362,9 @@ impl Engine {
                 Ok(()) => {
                     self.setup_ok = true;
                     self.setup_fail = None;
+                    if matches!(self.problem, Some((false, _))) {
+                        self.problem = None;
+                    }
                     self.applied_bitrate = c.bitrate_kbps;
                     crate::tools::log(&format!("OBS настроен: кодировщик {}, {} кбит/с", self.encoder, c.bitrate_kbps));
                 }
@@ -347,12 +373,14 @@ impl Engine {
                     // о кодировщике, которого нет. Исключаем кодировщик и перезапускаем OBS.
                     let failed = self.encoder;
                     crate::tools::mark_encoder_failed(failed);
+                    self.problem = Some((false, "OBS перестал отвечать во время настройки".into()));
                     self.kill_our_obs("OBS перестал отвечать во время настройки");
                     obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     return Err(anyhow!("кодировщик {failed} не запустился ({e}), пробую следующий"));
                 }
                 Err(e) => {
                     self.setup_fail = Some((now, e.to_string()));
+                    self.problem = Some((false, e.to_string()));
                     return Err(e);
                 }
             }
@@ -361,12 +389,12 @@ impl Engine {
     }
 
     fn start(&mut self, c: &Config, name: &str, t: &Target) -> Result<()> {
-        // После отказа из-за папки записи следующая попытка не раньше чем через 20 секунд.
-        if let Some(t0) = self.folder_fail {
-            if t0.elapsed() < Duration::from_secs(20) {
-                return Err(anyhow!("OBS не может писать в папку записи ({}). Выбери другую в настройках", c.cache_dir));
+        // После отказа, который сам не пройдёт, следующая попытка делается не сразу.
+        if let Some((until, why)) = &self.blocked {
+            if Instant::now() < *until {
+                return Err(anyhow!("{why}"));
             }
-            self.folder_fail = None;
+            self.blocked = None;
         }
         // Прошлая запись ещё дописывается: новую начинать рано.
         if self.stopping.is_some() {
@@ -402,8 +430,8 @@ impl Engine {
             obs::log_tail(3);
             let _ = obs::idle(o);
             self.start_fails = 0;
-            self.folder_fail = Some(Instant::now());
-            return Err(anyhow!("OBS не может писать в папку записи ({}). Выбери другую в настройках", c.cache_dir));
+            let why = format!("OBS не может писать в папку записи ({}). Выбери другую в настройках", c.cache_dir);
+            return Err(self.block(20, why));
         }
         if !active {
             self.start_fails += 1;
@@ -418,6 +446,11 @@ impl Engine {
             }
             self.start_fails = 0;
             let failed = self.encoder;
+            let why = match obs::complaint() {
+                Some(line) => format!("OBS не начинает запись. OBS пишет: {line}"),
+                None => "OBS не начинает запись и не пишет почему".to_string(),
+            };
+            crate::tools::log(&why);
             crate::tools::mark_encoder_failed(failed);
             self.setup_ok = false;
             if self.we_launched {
@@ -427,8 +460,14 @@ impl Engine {
             } else {
                 let _ = obs::idle(o);
             }
+            if failed == "x264" {
+                // Запасных вариантов не осталось: не дёргаем OBS по кругу, ждём минуту.
+                return Err(self.block(60, why));
+            }
+            self.problem = Some((true, why));
             return Err(anyhow!("кодировщик {failed} не запустился, пробую следующий"));
         }
+        self.problem = None;
         self.start_fails = 0;
         crate::tools::log(&format!("запись начата: {name}, кодировщик {}", self.encoder));
         self.recording = true;
@@ -441,6 +480,13 @@ impl Engine {
         self.stats = None;
         self.overload_hits = 0;
         Ok(())
+    }
+
+    /// Запоминает причину неудачи и откладывает следующую попытку.
+    fn block(&mut self, secs: u64, why: String) -> anyhow::Error {
+        self.blocked = Some((Instant::now() + Duration::from_secs(secs), why.clone()));
+        self.problem = Some((true, why.clone()));
+        anyhow!("{why}")
     }
 
     /// Просит OBS остановить запись. Остановка идёт не мгновенно: OBS дописывает кадры,
@@ -676,6 +722,9 @@ impl Engine {
                         let failed = crate::tools::choose_encoder(c);
                         self.encoder = failed;
                         crate::tools::mark_encoder_failed(failed);
+                        let shown = win::window_titles("obs64.exe").join("», «");
+                        crate::tools::log(&format!("OBS показывает окно «{shown}»"));
+                        self.problem = Some((false, format!("OBS при запуске показал окно «{shown}» и ждёт ответа")));
                         self.kill_our_obs("OBS висит на диалоге при запуске");
                         obs::patch_profile_encoder(crate::tools::choose_encoder(c), c);
                     }
@@ -912,7 +961,9 @@ pub fn run(
         retry_at: None,
         start_fails: 0,
         applied_bitrate: 0,
-        folder_fail: None,
+        blocked: None,
+        problem: None,
+        connect_err: "нет связи с OBS".into(),
         last_panel_hide: None,
         game_cand: None,
         last_title: String::new(),
@@ -941,9 +992,11 @@ pub fn run(
             if crate::tools::available() { "есть" } else { "нет" }
         ));
     }
+    // Какая ошибка записана в журнал последней: повторы каждую секунду там не нужны.
+    let mut logged = String::new();
     loop {
-        let c = cfg.lock().unwrap().clone();
         while let Ok(cmd) = rx.try_recv() {
+            let c = cfg.lock().unwrap().clone();
             match cmd {
                 Cmd::Split(reply) => {
                     let r = if !e.recording {
@@ -959,9 +1012,25 @@ pub fn run(
                 Cmd::Reload => {
                     e.setup_ok = false;
                     e.setup_fail = None;
+                    e.blocked = None;
                     let (dir, old) = obs::usable_dir(&c.obs_dir);
                     e.obs_dir = dir;
                     e.obs_old = old;
+                }
+                Cmd::Recheck => {
+                    crate::tools::log("проверка записи по кнопке");
+                    crate::tools::forget_encoders();
+                    crate::tools::log_encoder_facts();
+                    e.setup_ok = false;
+                    e.setup_fail = None;
+                    e.blocked = None;
+                    e.problem = None;
+                    e.start_fails = 0;
+                    e.verify_tries = 0;
+                    e.verify_after = None;
+                    let mut g = cfg.lock().unwrap();
+                    g.verified_encoder.clear();
+                    let _ = crate::config::save(&g);
                 }
                 Cmd::Quit(reply) => {
                     if e.recording {
@@ -977,7 +1046,16 @@ pub fn run(
                 }
             }
         }
+        // Настройки читаются после команд: команда могла их изменить.
+        let c = cfg.lock().unwrap().clone();
         e.tick(&c);
+        if let Some(err) = e.error.as_ref().filter(|x| **x != logged && *x != "OBS запускается") {
+            crate::tools::log(&format!("ошибка: {err}"));
+            logged = err.clone();
+        }
+        if e.recording {
+            logged.clear();
+        }
 
         // Пометка о перегрузке живёт неделю: потом кодировщику даётся ещё один шанс.
         if !c.overloaded.is_empty() && !e.recording {
@@ -1045,6 +1123,8 @@ pub fn run(
             s.obs_old = e.obs_old;
             s.encoder = encoder;
             s.error = e.error.clone();
+            s.problem = e.problem.as_ref().map(|(_, p)| p.clone());
+            s.verify_tries = e.verify_tries;
         }
         std::thread::sleep(Duration::from_millis(250));
     }

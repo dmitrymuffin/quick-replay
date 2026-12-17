@@ -589,6 +589,7 @@ async function watchSetup() {
     $('setupText').textContent = p.error ? t('Не получилось: ') + tb(p.error)
       : p.running ? tb(p.step) + (p.total ? ' · ' + mb(p.done) + t(' из ') + mb(p.total) + t(' МБ') : '') : '';
     $('btnSetup').disabled = p.running;
+    $('btnSetupReport').hidden = !p.error;
     $('btnSetup').textContent = p.error ? t('Повторить') : t('Установить');
     if (!p.running) { clearInterval(setupWatch); setupWatch = null; poll(); }
   } catch (e) { /* приложение ещё запускается */ }
@@ -859,11 +860,12 @@ async function poll() {
     // Запись, подхваченная после перезапуска программы, ещё не знает своей игры.
     const game = status.preset && status.preset !== 'Запись' ? status.preset : '';
     $('state').textContent = status.recording ? (game ? t('Запись: ') + game : t('Идёт запись')) : t('Ожидание');
-    if (!status.error && status.encoder === 'x264') {
+    if (!status.error && !status.problem && status.encoder === 'x264') {
       status.error = t('Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать');
     }
-    $('err').textContent = tb(status.error || '');
-    $('err').title = tb(status.error || '');
+    const trouble = tb(status.error || status.problem || '');
+    $('err').textContent = trouble;
+    $('err').title = trouble && trouble + t(' — нажми, чтобы открыть проверку');
     $('btnNow').style.display = status.recording ? '' : 'none';
     const missing = !status.obs_installed || !status.ffmpeg;
     $('needObs').hidden = status.obs_installed;
@@ -910,7 +912,49 @@ function showTab(name) {
   for (const b of $('setNav').children) b.classList.toggle('on', b.dataset.tab === name);
   for (const s of $('form').querySelectorAll('section')) s.hidden = s.dataset.tab !== name;
   if (name === 'games') fillAddGame();
+  clearInterval(checkTimer);
+  if (name === 'check') { fillChecks(); checkTimer = setInterval(fillChecks, 2000); }
 }
+// Проверка по пунктам. Пока раздел открыт, она обновляется сама.
+let checkTimer = null, checkBusy = false;
+async function fillChecks() {
+  if (checkBusy) return;
+  checkBusy = true;
+  try {
+    const list = await invoke('diagnose');
+    // Строки меняются, только если изменилось содержание: иначе сбивалось бы выделение текста.
+    const key = JSON.stringify(list);
+    if ($('checks').dataset.key !== key) {
+      $('checks').dataset.key = key;
+      $('checks').replaceChildren(...list.map((c) => {
+        const row = document.createElement('div');
+        row.className = 'check ' + c.state;
+        const name = document.createElement('span');
+        name.textContent = t(c.name);
+        const body = document.createElement('div');
+        body.textContent = tb(c.text);
+        if (c.fix) {
+          const fix = document.createElement('p');
+          fix.textContent = tb(c.fix);
+          body.append(fix);
+        }
+        row.append(document.createElement('i'), name, body);
+        return row;
+      }));
+    }
+  } catch (e) { /* приложение закрывается */ }
+  checkBusy = false;
+}
+async function makeReport() {
+  try { await invoke('make_report'); } catch (e) { toast(t('Не удалось собрать отчёт: ') + tb(e), true); }
+}
+$('btnRecheck').onclick = async () => {
+  await invoke('recheck');
+  $('btnRecheck').disabled = true;
+  setTimeout(() => { $('btnRecheck').disabled = false; fillChecks(); }, 3000);
+};
+$('btnReport').onclick = makeReport;
+$('btnSetupReport').onclick = makeReport;
 $('setNav').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
 
 // Кнопка "Обзор" открывает обычный выбор папки.
@@ -971,7 +1015,8 @@ async function fillMonitors() {
   sync();
 }
 
-$('btnSettings').onclick = async () => {
+async function openSettings(tab) {
+  if ($('dlg').open) return;
   cfg = await invoke('get_config');
   for (const k of [...NUMBERS, ...TEXTS]) field(k).value = cfg[k];
   field('autostart').checked = cfg.autostart;
@@ -985,7 +1030,7 @@ $('btnSettings').onclick = async () => {
   fillSelect(field('fps'), rates.map((v) => [v, String(v)]), cfg.fps);
   $('presets').replaceChildren(...cfg.presets.map(presetRow));
   fillAddGame();
-  showTab('general');
+  showTab(tab);
   // Пока открыты настройки, глобальные клавиши отключены, чтобы их можно было ввести заново.
   let busy = [];
   try { busy = await invoke('hotkey_problems'); } catch (e) { /* пометок не будет */ }
@@ -1000,8 +1045,10 @@ $('btnSettings').onclick = async () => {
   $('setNav').querySelector('[data-tab="keys"]').classList.toggle('warn', anyBusy);
   invoke('pause_hotkeys', { on: true });
   $('dlg').showModal();
-};
-$('dlg').addEventListener('close', () => invoke('pause_hotkeys', { on: false }));
+}
+$('btnSettings').onclick = () => openSettings('general');
+$('err').onclick = () => openSettings('check');
+$('dlg').addEventListener('close', () => { clearInterval(checkTimer); invoke('pause_hotkeys', { on: false }); });
 // Игра добавляется выбором из запущенных сейчас программ; последний пункт — ввод вручную.
 async function fillAddGame() {
   const have = new Set([...$('presets').children].flatMap((row) =>
@@ -1025,7 +1072,6 @@ $('addGame').onchange = () => {
   fillAddGame();
 };
 $('btnCancel').onclick = () => $('dlg').close();
-$('btnLog').onclick = () => invoke('reveal_log');
 $('btnApply').onclick = async () => {
   const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
   const next = { ...cfg };
@@ -1055,6 +1101,15 @@ $('btnApply').onclick = async () => {
 };
 
 // ---------- запуск ----------
+// Ошибки самой страницы попадают в общий журнал, каждая один раз.
+const seenErrors = new Set();
+const logError = (text) => {
+  if (seenErrors.has(text) || seenErrors.size > 20) return;
+  seenErrors.add(text);
+  invoke('ui_error', { text }).catch(() => {});
+};
+window.addEventListener('error', (e) => { if (e.message) logError(e.message + ' (' + (e.filename || '').split('/').pop() + ':' + e.lineno + ')'); });
+window.addEventListener('unhandledrejection', (e) => logError(String((e.reason && e.reason.stack) || e.reason)));
 draw();
 (async () => {
   try { cfg = await invoke('get_config'); } catch (e) { /* возьмём значения по умолчанию */ }

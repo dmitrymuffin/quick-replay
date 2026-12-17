@@ -105,7 +105,15 @@ fn download(url: &str, dest: &Path, p: &Shared) -> Result<()> {
                     let _ = e.read_to_string(&mut err);
                 }
                 let _ = std::fs::remove_file(dest);
-                bail!("загрузка не удалась: {}", err.trim());
+                let err = err.trim();
+                // Номера ошибок curl: 23 — не записать файл, остальные перечисленные — связь.
+                if err.contains("(23)") {
+                    bail!("не хватает места на диске или нельзя писать в папку загрузки ({err})");
+                }
+                if ["(6)", "(7)", "(28)", "(35)", "(56)", "(60)"].iter().any(|c| err.contains(c)) {
+                    bail!("нет связи с сервером загрузки. Проверь интернет, VPN и антивирус ({err})");
+                }
+                bail!("загрузка не удалась: {err}");
             }
             return Ok(());
         }
@@ -163,7 +171,7 @@ pub fn install_ffmpeg(p: &Shared) -> Result<()> {
 fn release_asset(api: &str, pick: impl Fn(&str) -> bool) -> Result<(String, u64, Option<String>)> {
     let out = curl(&["--max-time", "25", api])?;
     if !out.status.success() {
-        bail!("GitHub не ответил");
+        bail!("GitHub не ответил. Проверь интернет, VPN и антивирус");
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     let asset = v["assets"]
@@ -214,7 +222,12 @@ pub fn install_obs(p: &Shared) -> Result<()> {
         if out.status.success() {
             bail!("установка OBS завершилась, но программа не найдена");
         }
-        bail!("установка OBS отменена или не удалась");
+        crate::tools::log(&format!(
+            "установщик OBS: код {:?}, {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+        bail!("установка OBS отменена или не удалась. Повтори или поставь OBS с сайта obsproject.com");
     }
     Ok(())
 }

@@ -36,16 +36,47 @@ pub fn available() -> bool {
 }
 
 /// Пишет строку в журнал событий рядом с настройками (log.txt). Журнал нужен, чтобы
-/// разбираться, почему запись не началась на чужой машине. Старше 200 КБ начинается заново.
+/// разбираться, почему запись не началась на чужой машине. Когда он вырастает до 500 КБ,
+/// старая часть остаётся в log.old.txt, а новая начинается заново.
 pub fn log(msg: &str) {
     use std::io::Write;
     let p = crate::config::path().with_file_name("log.txt");
-    if std::fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
-        let _ = std::fs::remove_file(&p);
+    if std::fs::metadata(&p).map(|m| m.len() > 500_000).unwrap_or(false) {
+        let _ = std::fs::rename(&p, p.with_file_name("log.old.txt"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
         let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"));
     }
+}
+
+/// Весь журнал: старая часть и новая.
+pub fn read_log() -> String {
+    let p = crate::config::path().with_file_name("log.txt");
+    let read = |p: PathBuf| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    read(p.with_file_name("log.old.txt")) + &read(p)
+}
+
+/// Создаёт папку, если её нет, и пробует записать в неё файл.
+pub fn can_write(dir: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let probe = std::path::Path::new(dir).join(".quick-replay-test");
+    std::fs::write(&probe, b"1")?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Номер сборки Windows, например 10.0.26100.1.
+pub fn windows_version() -> String {
+    Command::new("cmd")
+        .args(["/c", "ver"])
+        .creation_flags(NO_WINDOW)
+        .output()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            let inner = text.split('[').nth(1).unwrap_or("").to_string();
+            inner.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---------- кодировщики ----------
@@ -65,20 +96,25 @@ pub fn set_obs_dir(dir: Option<PathBuf>) {
     if *cur != dir {
         *cur = dir;
         *PROBED.lock().unwrap() = None;
+        *FACTS.lock().unwrap() = None;
     }
 }
 
 /// Спрашивает у самого OBS, какие аппаратные кодировщики он считает рабочими: запускает
-/// его штатные утилиты проверки. Это ровно тот ответ, по которому OBS включает кодировщики.
+/// его штатные утилиты проверки и возвращает их ответ в нижнем регистре. Это ровно тот ответ, по которому OBS включает кодировщики.
 /// None — утилиты нет (OBS не установлен или другая версия).
-fn obs_supports(kind: &str) -> Option<bool> {
+fn obs_test(kind: &str) -> Option<String> {
     let dir = OBS_DIR.lock().unwrap().clone()?;
     let exe = dir.join("bin").join("64bit").join(format!("obs-{kind}-test.exe"));
     if !exe.exists() {
         return None;
     }
     let out = Command::new(&exe).current_dir(exe.parent()?).creation_flags(NO_WINDOW).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    Some(String::from_utf8_lossy(&out.stdout).to_lowercase())
+}
+
+fn obs_supports(kind: &str) -> Option<bool> {
+    let text = obs_test(kind)?;
     Some(match kind {
         "nvenc" => text.contains("nvenc_supported=true"),
         "qsv" => text.contains("is_intel=true"),
@@ -89,16 +125,52 @@ fn obs_supports(kind: &str) -> Option<bool> {
     })
 }
 
+/// Что известно о видеокартах этой машины.
+#[derive(Clone, Default)]
+pub struct Facts {
+    pub gpus: String,
+    /// Считает ли сам OBS, что NVENC работает. None — проверить нечем.
+    pub nvenc: Option<bool>,
+    pub driver: String,
+}
+
+static FACTS: std::sync::Mutex<Option<Facts>> = std::sync::Mutex::new(None);
+
+/// Сведения о видеокартах. Запоминаются: каждый сбор запускает несколько процессов.
+pub fn facts() -> Facts {
+    if let Some(f) = FACTS.lock().unwrap().clone() {
+        return f;
+    }
+    let text = obs_test("nvenc");
+    let f = Facts {
+        gpus: gpu_names().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", "),
+        nvenc: text.as_ref().map(|t| t.contains("nvenc_supported=true")),
+        driver: text
+            .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("driver_ver=").map(String::from)))
+            .unwrap_or_default(),
+    };
+    *FACTS.lock().unwrap() = Some(f.clone());
+    f
+}
+
+/// Забывает всё, что было известно о кодировщиках: после обновления драйвера или OBS
+/// ответы могли измениться.
+pub fn forget_encoders() {
+    *PROBED.lock().unwrap() = None;
+    *FACTS.lock().unwrap() = None;
+    FAILED.lock().unwrap().clear();
+}
+
+pub fn failed_encoders() -> Vec<String> {
+    FAILED.lock().unwrap().clone()
+}
+
 /// Пишет в журнал, на чём основан выбор кодировщика: видеокарты и ответ собственной
 /// проверки OBS (версия драйвера, поддержка NVENC и причина отказа, если она названа).
 pub fn log_encoder_facts() {
-    log(&format!("видеокарты: {}", gpu_names().trim().replace('\n', ", ")));
-    let Some(dir) = OBS_DIR.lock().unwrap().clone() else { return };
+    log(&format!("Windows {}, видеокарты: {}", windows_version(), facts().gpus));
     for (kind, _, _) in HARDWARE {
-        let exe = dir.join("bin").join("64bit").join(format!("obs-{kind}-test.exe"));
-        let Some(bin) = exe.parent() else { continue };
-        let Ok(out) = Command::new(&exe).current_dir(bin).creation_flags(NO_WINDOW).output() else { continue };
-        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        let Some(text) = obs_test(kind) else { continue };
         // Только общая часть ответа: до описания отдельных кодеков.
         let mut facts: Vec<&str> = vec![];
         for (i, line) in text.lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {

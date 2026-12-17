@@ -76,6 +76,7 @@
         <button type="button" data-tab="record">Запись</button>
         <button type="button" data-tab="games">Игры</button>
         <button type="button" data-tab="keys">Горячие клавиши</button>
+        <button type="button" data-tab="check">Проверка</button>
       </nav>
       <form id="form" onsubmit="return false">
         <section data-tab="general">
@@ -120,10 +121,16 @@
           <div class="row"><span>Длина клипа, с</span><input name="save_last_s" type="number" min="2" step="1"></div>
           <div class="row"><span>Поставить метку</span><input name="hotkey_mark" class="key" type="text" readonly placeholder="Нажмите клавиши"></div>
         </section>
+        <section data-tab="check" hidden>
+          <div id="checks"></div>
+          <div class="checkActions">
+            <button type="button" id="btnRecheck" title="Секундная проба, файл сразу удаляется">Проверить запись</button>
+            <button type="button" id="btnReport" title="Собрать проверку и журналы в один файл, чтобы отправить тому, кто помогает">Отчёт</button>
+          </div>
+        </section>
       </form>
     </div>
     <div class="actions">
-      <button type="button" id="btnLog" title="Показать файл журнала в папке">Журнал</button>
       <span class="grow"></span>
       <button type="button" id="btnCancel">Отмена</button>
       <button type="button" id="btnApply" class="primary">ОК</button>
@@ -147,6 +154,7 @@
       <div id="setupBar"><div></div></div>
       <div id="setupText"></div>
       <button id="btnSetup" class="primary">Установить</button>
+      <button id="btnSetupReport" hidden title="Собрать проверку и журналы в один файл, чтобы отправить тому, кто помогает">Отчёт</button>
     </div>
   </div>
 
