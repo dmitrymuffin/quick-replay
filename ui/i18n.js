@@ -54,6 +54,8 @@ const EN = {
   'Не удалось собрать отчёт: ': 'Could not make the report: ', ' — нажми, чтобы открыть проверку': ' (click to open the check)',
   'Связь с OBS': 'OBS connection', 'Пробная запись': 'Test recording',
   // подготовка
+  'Куда сохранять': 'Where to save', 'Записи': 'Recordings', 'Готово': 'Done',
+  'Записи займут до ': 'Recordings take up to ', ', старые удаляются сами': ', old ones are removed automatically',
   'Осталось поставить': 'Still to install', '190 МБ': '190 MB', '120 МБ': '120 MB', 'Установить': 'Install', 'Повторить': 'Retry',
   'Не получилось: ': 'Failed: ', 'OBS Studio: обновить с версии ': 'OBS Studio: update from version ',
   // названия записей, которые даёт сама программа
@@ -92,6 +94,8 @@ const EN_BACK = Object.entries({
   'не удалось разобрать клавишу': 'could not read the key', 'клавиша': 'key', 'кодировщик': 'encoder', 'ошибка': 'error', 'код': 'code',
   'нет связи с приложением': 'no connection to the app',
   // проверка
+  'нельзя писать в ': 'cannot write to ', ', взята запасная ': ', using a spare one: ', 'папка не выбрана': 'no folder selected',
+  'Ничего делать не нужно. Свою папку можно выбрать в разделе «Запись»': 'Nothing to do. You can pick your own folder in the Recording section',
   'сюда нельзя писать': 'cannot write here', 'Выбери другую папку в разделе «Запись»': 'Pick another folder in the Recording section',
   'мало места: свободно': 'low on space: free', 'Освободи место на диске или выбери другую папку': 'Free up disk space or pick another folder', ', свободно ': ', free ', ' ГБ': ' GB',
   'но он недоступен, пишет': 'but it is not available, recording with', 'выбран ': 'selected ', 'процессор, выбран в настройках': 'CPU, selected in settings',

@@ -65,6 +65,41 @@ pub fn can_write(dir: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Запасные места для папки, в порядке предпочтения: корень системного диска, затем
+/// личная папка данных программ, куда писать можно всегда.
+pub fn fallback_dirs(name: &str) -> Vec<String> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let mut out = vec![format!("{drive}\\Quick Replay\\{name}")];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        out.push(format!("{local}\\Quick Replay\\{name}"));
+    }
+    out
+}
+
+/// Если в папку нельзя писать, возвращает первую запасную, в которую можно.
+pub fn replacement(dir: &str, candidates: &[String]) -> Option<String> {
+    if can_write(dir).is_ok() {
+        return None;
+    }
+    candidates.iter().find(|d| can_write(d).is_ok()).cloned()
+}
+
+/// Папки, которые программа заменила сама: какая (cache или clips), откуда и куда.
+static MOVED: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Запоминает замену папки. None убирает запись.
+pub fn note_moved(key: &str, change: Option<(String, String)>) {
+    let mut m = MOVED.lock().unwrap();
+    m.retain(|x| x.0 != key);
+    if let Some((from, to)) = change {
+        m.push((key.to_string(), from, to));
+    }
+}
+
+pub fn moved(key: &str) -> Option<(String, String)> {
+    MOVED.lock().unwrap().iter().find(|x| x.0 == key).map(|x| (x.1.clone(), x.2.clone()))
+}
+
 /// Номер сборки Windows, например 10.0.26100.1.
 pub fn windows_version() -> String {
     Command::new("cmd")
@@ -274,3 +309,19 @@ pub fn mark_encoder_failed(kind: &str) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unwritable_folder_gets_replacement() {
+        let base = std::env::temp_dir().join(format!("qr-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        // Файл на месте папки: создать в нём папку нельзя.
+        std::fs::write(base.join("file"), b"x").unwrap();
+        let bad = base.join("file").join("cache").to_string_lossy().into_owned();
+        let good = base.join("spare").to_string_lossy().into_owned();
+        assert_eq!(super::replacement(&bad, &[bad.clone(), good.clone()]), Some(good.clone()));
+        assert_eq!(super::replacement(&good, &[bad.clone()]), None);
+        assert_eq!(super::replacement(&bad, &[bad.clone()]), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

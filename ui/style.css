@@ -222,3 +222,11 @@ select#clipSize { padding: 5px 6px; width: auto; }
 .checkActions { display: flex; gap: 8px; position: sticky; bottom: -18px; padding: 12px 0 18px; background: #272a33; }
 .checkActions button { padding: 6px 12px; }
 #btnSetupReport { width: 100%; padding: 8px; margin-top: 8px; }
+/* ---------- папки при первом запуске ---------- */
+#setupDirs[hidden], #setupNeed[hidden], #setupBar[hidden] { display: none; }
+#setupDirs { margin-bottom: 18px; }
+#setupDirs label { display: block; margin-bottom: 10px; color: #b9bcc6; font-size: 12px; }
+#setupDirs .path { display: flex; gap: 6px; margin-top: 4px; }
+#setupDirs input { flex: 1; min-width: 0; background: #3c404d; color: #fff; border: 1px solid transparent; border-radius: 4px; padding: 6px 8px; font: inherit; user-select: text; }
+#setupDirs input:focus { outline: none; border-color: #476bd7; }
+#setupDirs p { margin: 0; color: var(--dim); font-size: 12px; }

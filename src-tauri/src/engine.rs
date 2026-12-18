@@ -918,6 +918,35 @@ impl Engine {
     }
 }
 
+/// Если в папку записи или клипов нельзя писать (её закрыла защита Windows, отключён диск),
+/// переводит программу на запасную папку и запоминает это для раздела «Проверка».
+fn fix_folders(cfg: &Arc<Mutex<Config>>) {
+    let c = cfg.lock().unwrap().clone();
+    let mut dirs = [("cache", c.cache_dir.clone()), ("clips", c.clips_dir.clone())];
+    let mut changed = false;
+    for (key, dir) in dirs.iter_mut() {
+        match crate::tools::replacement(dir, &crate::tools::fallback_dirs(key)) {
+            Some(to) => {
+                crate::tools::log(&format!("в папку {dir} нельзя писать, вместо неё взята {to}"));
+                crate::tools::note_moved(key, Some((dir.clone(), to.clone())));
+                *dir = to;
+                changed = true;
+            }
+            // Папку сменили на рабочую: прежняя замена больше не важна.
+            None if crate::tools::moved(key).map(|(_, to)| to != *dir).unwrap_or(false) => {
+                crate::tools::note_moved(key, None)
+            }
+            None => {}
+        }
+    }
+    if changed {
+        let mut g = cfg.lock().unwrap();
+        g.cache_dir = dirs[0].1.clone();
+        g.clips_dir = dirs[1].1.clone();
+        let _ = crate::config::save(&g);
+    }
+}
+
 pub fn run(
     cfg: Arc<Mutex<Config>>,
     status: Arc<Mutex<Status>>,
@@ -974,6 +1003,7 @@ pub fn run(
     };
     e.activity.lock().unwrap().sessions = load_sessions();
     e.activity.lock().unwrap().switches = load_switches();
+    fix_folders(&cfg);
     {
         let c = cfg.lock().unwrap().clone();
         let (dir, old) = obs::usable_dir(&c.obs_dir);
@@ -1013,12 +1043,14 @@ pub fn run(
                     e.setup_ok = false;
                     e.setup_fail = None;
                     e.blocked = None;
+                    fix_folders(&cfg);
                     let (dir, old) = obs::usable_dir(&c.obs_dir);
                     e.obs_dir = dir;
                     e.obs_old = old;
                 }
                 Cmd::Recheck => {
                     crate::tools::log("проверка записи по кнопке");
+                    fix_folders(&cfg);
                     crate::tools::forget_encoders();
                     crate::tools::log_encoder_facts();
                     e.setup_ok = false;

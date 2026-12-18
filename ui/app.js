@@ -591,10 +591,39 @@ async function watchSetup() {
     $('btnSetup').disabled = p.running;
     $('btnSetupReport').hidden = !p.error;
     $('btnSetup').textContent = p.error ? t('Повторить') : t('Установить');
+    if (p.running) $('setupBar').hidden = false;
     if (!p.running) { clearInterval(setupWatch); setupWatch = null; poll(); }
   } catch (e) { /* приложение ещё запускается */ }
 }
-$('btnSetup').onclick = () => {
+// При первом запуске окно спрашивает, куда писать. Поля заполняются один раз.
+const needDirs = () => !!cfg && cfg.folders_chosen === false;
+function showSetupDirs() {
+  const on = needDirs();
+  if (on && $('setupDirs').hidden) {
+    $('setupCache').value = cfg.cache_dir;
+    $('setupClips').value = cfg.clips_dir;
+    $('setupSpace').textContent = t('Записи займут до ') + cfg.max_cache_gb + t(' ГБ') + t(', старые удаляются сами');
+  }
+  $('setupDirs').hidden = !on;
+}
+for (const b of document.querySelectorAll('[data-pick]')) {
+  b.onclick = async () => {
+    const picked = await invoke('pick_folder', { start: $(b.dataset.pick).value });
+    if (picked) $(b.dataset.pick).value = picked;
+  };
+}
+$('btnSetup').onclick = async () => {
+  if (needDirs()) {
+    const dirs = { cache_dir: $('setupCache').value.trim(), clips_dir: $('setupClips').value.trim() };
+    try {
+      for (const path of Object.values(dirs)) await invoke('folder_ok', { path });
+      cfg = await invoke('set_config', { cfg: { ...cfg, ...dirs, folders_chosen: true } });
+    } catch (e) { $('setupText').textContent = tb(e); return; }
+    $('setupText').textContent = '';
+    showSetupDirs();
+    await poll();
+    if ($('setup').hidden) return;
+  }
   invoke('setup_run');
   $('btnSetup').disabled = true;
   if (!setupWatch) setupWatch = setInterval(watchSetup, 300);
@@ -871,7 +900,13 @@ async function poll() {
     $('needObs').hidden = status.obs_installed;
     $('needObsName').textContent = status.obs_old ? t('OBS Studio: обновить с версии ') + status.obs_old : 'OBS Studio';
     $('needFf').hidden = status.ffmpeg;
-    $('setup').hidden = !missing && !setupWatch;
+    showSetupDirs();
+    $('setupNeed').hidden = !missing;
+    if (!setupWatch) {
+      $('setupBar').hidden = !missing;
+      $('btnSetup').textContent = missing ? t('Установить') : t('Готово');
+    }
+    $('setup').hidden = !missing && !setupWatch && !needDirs();
   } catch (e) { $('state').textContent = t('Нет связи с приложением'); }
 }
 

@@ -395,6 +395,15 @@ fn list_programs() -> Vec<(String, String)> {
     list
 }
 
+/// Можно ли писать в папку. Для окна первого запуска.
+#[tauri::command(async)]
+fn folder_ok(path: String) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("папка не выбрана".into());
+    }
+    tools::can_write(path.trim()).map_err(|e| format!("сюда нельзя писать: {} ({e})", path.trim()))
+}
+
 /// Проверка по пунктам для окна настроек.
 #[tauri::command(async)]
 fn diagnose(app: State<AppState>) -> Vec<diag::Check> {
@@ -707,6 +716,7 @@ fn main() {
             pick_folder,
             list_programs,
             diagnose,
+            folder_ok,
             recheck,
             make_report,
             ui_error,

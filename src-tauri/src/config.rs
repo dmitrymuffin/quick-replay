@@ -83,6 +83,8 @@ pub struct Config {
     pub monitors_off: Vec<String>,
     /// Основной монитор: пишется, когда монитор игры определить не удалось. Пусто — основной в Windows.
     pub main_monitor: String,
+    /// Человек уже выбрал папки записи и клипов. При первом запуске окно спрашивает о них.
+    pub folders_chosen: bool,
     pub presets: Vec<Preset>,
 }
 
@@ -124,6 +126,7 @@ impl Default for Config {
             replay_other_monitor: true,
             monitors_off: vec![],
             main_monitor: String::new(),
+            folders_chosen: false,
             friends: vec!["eve-o preview.exe".into()],
             presets: vec![
                 Preset {
@@ -164,10 +167,16 @@ fn migrate_old() {
 
 pub fn load() -> Config {
     migrate_old();
-    let cfg = std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Config>(&s).ok())
-        .unwrap_or_default();
+    let text = std::fs::read_to_string(path()).ok();
+    let mut cfg = text.as_ref().and_then(|s| serde_json::from_str::<Config>(s).ok()).unwrap_or_default();
+    // Настройки от прежней версии: папки там уже есть, переспрашивать о них незачем.
+    if text.map(|s| !s.contains("\"folders_chosen\"")).unwrap_or(false) {
+        cfg.folders_chosen = true;
+    }
+    // Для проверки окна первого запуска.
+    if std::env::var("QUICK_REPLAY_FIRST_RUN").is_ok() {
+        cfg.folders_chosen = false;
+    }
     normalize(cfg)
 }
 

@@ -31,7 +31,15 @@ fn encoder_name(kind: &str) -> &'static str {
 }
 
 /// Проверяет, что в папку можно писать и что на диске есть место.
-fn folder(name: &'static str, dir: &str) -> Check {
+fn folder(name: &'static str, key: &str, dir: &str) -> Check {
+    if let Some((from, to)) = tools::moved(key).filter(|(_, to)| to == dir) {
+        return check(
+            name,
+            "warn",
+            format!("нельзя писать в {from}, взята запасная {to}"),
+            "Ничего делать не нужно. Свою папку можно выбрать в разделе «Запись»",
+        );
+    }
     if let Err(e) = tools::can_write(dir) {
         // Папка есть, а файл в ней не создаётся: так выглядит защита Windows от программ-вымогателей.
         let guarded = std::path::Path::new(dir).is_dir();
@@ -184,8 +192,8 @@ pub fn checks(c: &Config, st: Option<&Status>, busy_keys: &[String]) -> Vec<Chec
     } else {
         check("ffmpeg", "bad", "не найден, без него не сохраняются клипы", "Закрой настройки и нажми «Установить»")
     });
-    out.push(folder("Папка записи", &c.cache_dir));
-    out.push(folder("Папка клипов", &c.clips_dir));
+    out.push(folder("Папка записи", "cache", &c.cache_dir));
+    out.push(folder("Папка клипов", "clips", &c.clips_dir));
     out.push(encoder(c));
     let games = c.presets.iter().filter(|p| p.enabled).count();
     out.push(if games > 0 {
