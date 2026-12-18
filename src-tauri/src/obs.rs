@@ -57,8 +57,9 @@ pub fn install_dir(custom: &str) -> Option<PathBuf> {
     candidates.into_iter().find(has_exe)
 }
 
-/// С какой версии OBS работает программа: в 28-й появился встроенный websocket.
-pub const MIN_VERSION: u32 = 28;
+/// С какой версии OBS работает программа. Запись идёт в формате и кодировщиком NVIDIA,
+/// которые есть только с 31-й; более старый OBS программа предлагает обновить.
+pub const MIN_VERSION: u32 = 31;
 
 /// Старший номер версии установленного OBS.
 pub fn version(dir: &std::path::Path) -> Option<u32> {
