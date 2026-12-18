@@ -205,6 +205,10 @@ pub fn download_obs(p: &Shared) -> Result<PathBuf> {
 /// Скачивает и ставит OBS. Установка идёт без окон, но Windows спросит разрешение:
 /// OBS ставится в Program Files.
 pub fn install_obs(p: &Shared) -> Result<()> {
+    // Поверх работающего OBS установщик не ставит. Сами его не закрываем: в нём может идти чужая запись.
+    if crate::engine::obs_running() {
+        bail!("OBS сейчас открыт. Закрой его (значок в трее → «Выход») и нажми «Повторить»");
+    }
     let file = download_obs(p)?;
     set(p, "Устанавливаю OBS Studio — разрешите в окне Windows", 0);
     // Повышение прав делается через PowerShell: он показывает запрос Windows и ждёт конца установки.

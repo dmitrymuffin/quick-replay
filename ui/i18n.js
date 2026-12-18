@@ -71,6 +71,7 @@ const EN_BACK = Object.entries({
   'идёт запись: обновление можно поставить после её остановки': 'recording is on: update after it stops',
   'отрезок слишком длинный для': 'the range is too long for', 'МБ: выбери размер больше или отрезок короче': 'MB: pick a bigger size or a shorter range',
   'установка OBS завершилась, но программа не найдена': 'OBS setup finished but the program was not found',
+  'OBS сейчас открыт. Закрой его (значок в трее → «Выход») и нажми «Повторить»': 'OBS is open. Quit it (tray icon → Exit) and press Retry',
   'установка OBS отменена или не удалась': 'OBS setup was cancelled or failed',
   'контрольная сумма установщика OBS не совпала': 'OBS installer checksum does not match',
   'контрольная сумма ffmpeg не совпала': 'ffmpeg checksum does not match',
