@@ -191,6 +191,11 @@ pub fn normalize(mut c: Config) -> Config {
     lower(&mut c.friends);
     for p in &mut c.presets {
         lower(&mut p.exe);
+        // У EVE в списке программ виден лаунчер, а сама игра идёт в другом файле. С одним
+        // лаунчером запись начиналась в нём и кончалась через три минуты после входа в игру.
+        if p.exe.iter().any(|e| e == "eve-online.exe") && !p.exe.iter().any(|e| e == "exefile.exe") {
+            p.exe.push("exefile.exe".into());
+        }
     }
     // Прямо в корень диска не пишем: OBS часто не может создать там файл, а чистка старых
     // записей не должна работать среди чужих файлов. Вместо корня берётся подпапка.
@@ -238,6 +243,15 @@ pub fn save(c: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eve_launcher_brings_the_game_file() {
+        let launcher = Preset { exe: vec!["EVE-Online.exe".into()], ..Default::default() };
+        let c = normalize(Config { presets: vec![launcher], ..Config::default() });
+        assert_eq!(c.presets[0].exe, ["eve-online.exe", "exefile.exe"]);
+        let again = normalize(c);
+        assert_eq!(again.presets[0].exe.len(), 2);
+    }
 
     #[test]
     fn drive_root_becomes_own_folder() {
