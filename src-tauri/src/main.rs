@@ -174,7 +174,7 @@ async fn install_update(handle: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
     // Кнопку нажал пользователь: идущую запись останавливаем сами и ждём, пока OBS допишет файл.
     if handle.state::<AppState>().status.lock().unwrap().recording {
-        handle.state::<AppState>().send(Cmd::Manual(false));
+        handle.state::<AppState>().send(Cmd::Manual(false, None));
         let asked = Instant::now();
         while handle.state::<AppState>().status.lock().unwrap().recording {
             if asked.elapsed() > Duration::from_secs(20) {
@@ -227,8 +227,8 @@ fn split_now(app: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_manual(app: State<AppState>, on: bool) {
-    app.send(Cmd::Manual(on));
+fn set_manual(app: State<AppState>, on: bool, x: Option<i32>, y: Option<i32>) {
+    app.send(Cmd::Manual(on, x.zip(y)));
 }
 
 #[tauri::command(async)]

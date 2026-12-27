@@ -888,7 +888,10 @@ async function poll() {
     $('dot').className = status.recording ? 'rec' : '';
     // Запись, подхваченная после перезапуска программы, ещё не знает своей игры.
     const game = status.preset && status.preset !== 'Запись' ? status.preset : '';
-    $('state').textContent = status.recording ? (game ? t('Запись: ') + game : t('Идёт запись')) : t('Ожидание');
+    $('state').textContent = status.recording ? (status.manual ? t('Запись экрана') : game ? t('Запись: ') + game : t('Идёт запись')) : t('Ожидание');
+    $('btnRec').textContent = status.recording ? t('Стоп') : status.starting ? t('Запускаю…') : t('Записать экран');
+    $('btnRec').title = status.recording ? t('Остановить запись') : status.starting ? t('Нажми, чтобы отменить') : t('Писать весь экран, пока не остановишь');
+    $('btnRec').classList.toggle('on', status.recording);
     if (!status.error && !status.problem && status.encoder === 'x264') {
       status.error = t('Аппаратный кодировщик не найден: запись пойдёт на процессоре и будет его нагружать');
     }
@@ -909,6 +912,29 @@ async function poll() {
     $('setup').hidden = !missing && !setupWatch && !needDirs();
   } catch (e) { $('state').textContent = t('Нет связи с приложением'); }
 }
+
+// ---------- запись экрана по кнопке ----------
+// Пишет выбранный экран целиком, пока её не остановят. Если монитор один, выбора нет.
+async function startRec(m) {
+  $('recPop').hidden = true;
+  await invoke('set_manual', m ? { on: true, x: m.x, y: m.y } : { on: true });
+  poll();
+}
+$('btnRec').onclick = async () => {
+  if (!$('recPop').hidden) { $('recPop').hidden = true; return; }
+  if (status.recording || status.starting) { await invoke('set_manual', { on: false }); poll(); return; }
+  let list = [];
+  try { list = await invoke('list_monitors'); } catch (e) { /* запишется экран с активным окном */ }
+  if (list.length < 2) { startRec(list[0]); return; }
+  $('recPop').replaceChildren(...list.map((m, i) => {
+    const b = document.createElement('button');
+    b.textContent = t('Монитор ') + (i + 1) + ' · ' + m.w + '×' + m.h + (m.primary ? ' · ' + t('основной') : '');
+    b.onclick = () => startRec(m);
+    return b;
+  }));
+  $('recPop').hidden = false;
+};
+document.addEventListener('pointerdown', (e) => { if (!$('recBox').contains(e.target)) $('recPop').hidden = true; });
 
 // ---------- настройки ----------
 // В окне только то, что человеку действительно нужно менять. Остальные значения лежат в

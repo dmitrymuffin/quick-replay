@@ -18,7 +18,8 @@ pub const VERIFY_LIMIT: u32 = 8;
 
 pub enum Cmd {
     Split(mpsc::Sender<Result<(), String>>),
-    Manual(bool),
+    /// Запись экрана по кнопке: включить или выключить и левый верхний угол выбранного монитора.
+    Manual(bool, Option<(i32, i32)>),
     Reload,
     /// Забыть прошлые неудачи и сделать пробную запись заново.
     Recheck,
@@ -111,6 +112,8 @@ pub struct Status {
     /// Из-за чего запись не получилась в последний раз. Держится до первой удачной.
     pub problem: Option<String>,
     pub verify_tries: u32,
+    /// Запись по кнопке запрошена, OBS ещё запускается.
+    pub starting: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -199,6 +202,8 @@ struct Engine {
     /// Заголовок окна игры, которое было активным в прошлый раз.
     last_title: String,
     manual_pending: Option<Instant>,
+    /// Монитор, выбранный для записи по кнопке.
+    manual_mon: Option<(i32, i32)>,
     idle_since: Option<Instant>,
     last_evict: Option<Instant>,
     error: Option<String>,
@@ -771,7 +776,8 @@ impl Engine {
                         }
                     }
                 }
-            } else if self.target.as_ref() != Some(&tgt) {
+            // Запись по кнопке остаётся на выбранном экране, куда бы ни ушла игра.
+            } else if !self.manual && self.target.as_ref() != Some(&tgt) {
                 // Смена монитора или окна применяется, когда новое положение держится секунду.
                 let stable = matches!(&self.cand, Some((t, since)) if *t == tgt && now - *since >= Duration::from_secs(1));
                 if stable {
@@ -895,8 +901,8 @@ impl Engine {
 
     fn manual(&mut self, c: &Config, on: bool) {
         if on && !self.recording {
-            let fg = win::foreground().unwrap_or_default();
-            let t = Target::Display(fg.mon.0, fg.mon.1);
+            let mon = self.manual_mon.unwrap_or_else(|| win::foreground().unwrap_or_default().mon);
+            let t = Target::Display(mon.0, mon.1);
             match self.start(c, "Вручную", &t) {
                 Ok(()) => {
                     self.manual = true;
@@ -997,6 +1003,7 @@ pub fn run(
         game_cand: None,
         last_title: String::new(),
         manual_pending: None,
+        manual_mon: None,
         idle_since: None,
         last_evict: None,
         error: None,
@@ -1038,7 +1045,13 @@ pub fn run(
                     };
                     let _ = reply.send(r);
                 }
-                Cmd::Manual(on) => e.manual(&c, on),
+                Cmd::Manual(on, mon) => {
+                    if on {
+                        e.manual_mon = mon;
+                        crate::tools::log("запись экрана по кнопке");
+                    }
+                    e.manual(&c, on)
+                }
                 Cmd::Reload => {
                     e.setup_ok = false;
                     e.setup_fail = None;
@@ -1157,6 +1170,7 @@ pub fn run(
             s.error = e.error.clone();
             s.problem = e.problem.as_ref().map(|(_, p)| p.clone());
             s.verify_tries = e.verify_tries;
+            s.starting = e.manual_pending.is_some();
         }
         std::thread::sleep(Duration::from_millis(250));
     }

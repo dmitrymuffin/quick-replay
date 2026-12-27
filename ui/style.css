@@ -230,3 +230,10 @@ select#clipSize { padding: 5px 6px; width: auto; }
 #setupDirs input { flex: 1; min-width: 0; background: #3c404d; color: #fff; border: 1px solid transparent; border-radius: 4px; padding: 6px 8px; font: inherit; user-select: text; }
 #setupDirs input:focus { outline: none; border-color: #476bd7; }
 #setupDirs p { margin: 0; color: var(--dim); font-size: 12px; }
+/* ---------- запись экрана по кнопке ---------- */
+#recBox { position: relative; flex: none; }
+#btnRec.on { background: var(--rec); border-color: var(--rec); color: #fff; }
+#recPop { position: absolute; left: 0; top: calc(100% + 6px); min-width: 210px; padding: 6px; background: #272a33; border: 1px solid #3c404d; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); z-index: 20; }
+#recPop[hidden] { display: none; }
+#recPop button { display: block; width: 100%; padding: 6px 8px; background: none; border: 0; border-radius: 4px; color: #e6e8ee; text-align: left; white-space: nowrap; }
+#recPop button:hover { background: #3c404d; }
