@@ -1,0 +1,154 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face { font-family: R; font-weight: 400; src: url(rubik-latin-400-normal.woff2); unicode-range: U+0000-00FF, U+2000-22FF; }
+@font-face { font-family: R; font-weight: 400; src: url(rubik-cyrillic-400-normal.woff2); unicode-range: U+0400-04FF; }
+@font-face { font-family: R; font-weight: 500; src: url(rubik-latin-500-normal.woff2); unicode-range: U+0000-00FF, U+2000-22FF; }
+@font-face { font-family: R; font-weight: 500; src: url(rubik-cyrillic-500-normal.woff2); unicode-range: U+0400-04FF; }
+@font-face { font-family: R; font-weight: 700; src: url(rubik-latin-700-normal.woff2); unicode-range: U+0000-00FF, U+2000-22FF; }
+@font-face { font-family: R; font-weight: 700; src: url(rubik-cyrillic-700-normal.woff2); unicode-range: U+0400-04FF; }
+@font-face { font-family: R; font-weight: 900; src: url(rubik-latin-900-normal.woff2); unicode-range: U+0000-00FF, U+2000-22FF; }
+@font-face { font-family: R; font-weight: 900; src: url(rubik-cyrillic-900-normal.woff2); unicode-range: U+0400-04FF; }
+:root { --card: #1b1e28; --panel: #12141b; --edge: #2a2e3b; --ink: #fff; --sub: #a4abbd; --faint: #6d7486; --red: #eb4048; --blue: #4c8dff; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: transparent; font-family: R, sans-serif; color: var(--ink); overflow: hidden; }
+.card { position: absolute; inset: 0; background: var(--card); border-radius: 48px; overflow: hidden; }
+.num { font-weight: 900; font-size: 28px; color: var(--red); letter-spacing: 1px; }
+h1 { font-weight: 900; font-size: 54px; line-height: 1.12; margin: 26px 0 28px; }
+p.lead { font-size: 33px; line-height: 1.45; color: var(--sub); }
+.split .txt { position: absolute; left: 64px; top: 0; bottom: 0; width: 640px; display: flex; flex-direction: column; justify-content: center; }
+.split .pic { position: absolute; left: 758px; right: 64px; top: 64px; bottom: 64px; background: var(--panel); border: 2px solid var(--edge); border-radius: 30px; overflow: hidden; }
+
+/* общие детали макета окна */
+.bar { display: flex; align-items: center; gap: 16px; height: 76px; padding: 0 28px; border-bottom: 2px solid var(--edge); font-size: 25px; font-weight: 500; }
+.dot { width: 18px; height: 18px; border-radius: 50%; background: var(--red); box-shadow: 0 0 16px var(--red); }
+.btn { padding: 9px 18px; border-radius: 8px; background: #262a34; border: 2px solid var(--edge); font-size: 22px; font-weight: 400; color: #dfe2ea; }
+.btn.red { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.blue { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 500; }
+.grow { flex: 1; }
+
+/* 01 */
+.games { padding: 22px 28px; }
+.game { display: flex; align-items: center; gap: 20px; height: 82px; padding: 0 22px; border-radius: 14px; font-size: 27px; color: #dfe2ea; }
+.game.on { background: #1d212c; }
+.game i { width: 46px; height: 46px; border-radius: 12px; flex: none; }
+.game small { font-size: 21px; color: var(--faint); }
+.tgl { width: 58px; height: 32px; border-radius: 16px; background: #343947; position: relative; }
+.tgl::after { content: ''; position: absolute; top: 5px; left: 5px; width: 22px; height: 22px; border-radius: 50%; background: #8b92a4; }
+.tgl.on { background: #2f9e55; } .tgl.on::after { left: 31px; background: #fff; }
+.live { color: var(--red); font-size: 21px; font-weight: 500; }
+
+/* 02, 03: кадр и таймлайн */
+.frame { position: absolute; left: 28px; right: 28px; top: 28px; height: 306px; border-radius: 16px; overflow: hidden; background: radial-gradient(120% 90% at 70% 20%, #2b3a63 0%, #171c2e 45%, #0d0f17 100%); }
+.frame .star { position: absolute; border-radius: 50%; background: #fff; }
+.frame .ship { position: absolute; left: 44%; top: 44%; width: 150px; height: 20px; background: linear-gradient(90deg, transparent, #9fb6ff 60%, #fff); border-radius: 10px; transform: rotate(-16deg); filter: blur(.5px); }
+.frame .ago { position: absolute; left: 20px; bottom: 18px; padding: 7px 14px; border-radius: 8px; background: rgba(10, 12, 18, .72); font-size: 22px; font-weight: 500; }
+.tl { position: absolute; left: 28px; right: 28px; bottom: 34px; }
+.tl .ticks { display: flex; justify-content: space-between; font-size: 20px; color: var(--faint); margin-bottom: 12px; }
+.tl .track { position: relative; height: 62px; border-radius: 10px; background: #1d212c; overflow: visible; }
+.tl .seg { position: absolute; top: 0; bottom: 0; border-radius: 8px; background: #2c3350; }
+.tl .seg.b { background: #3a2c44; }
+.tl .mark { position: absolute; top: -9px; width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-top: 13px solid #f2c14e; margin-left: -9px; }
+.tl .head { position: absolute; top: -14px; bottom: -14px; width: 4px; margin-left: -2px; border-radius: 2px; background: #fff; box-shadow: 0 0 12px rgba(255, 255, 255, .6); }
+.tl .sel { position: absolute; top: -6px; bottom: -6px; border: 3px solid var(--blue); border-radius: 10px; background: rgba(76, 141, 255, .28); }
+.tl .live { position: absolute; right: 0; top: -40px; }
+.clipbar { position: absolute; left: 28px; right: 28px; top: 28px; display: flex; align-items: center; gap: 16px; font-size: 24px; color: var(--sub); }
+.keys { position: absolute; left: 28px; right: 28px; top: 136px; display: flex; flex-direction: column; gap: 20px; font-size: 24px; color: var(--sub); }
+.keys div { display: flex; align-items: center; gap: 12px; }
+kbd { font-family: R; font-size: 21px; font-weight: 500; color: #e6e8ee; padding: 7px 13px; border-radius: 8px; background: #262a34; border: 2px solid #363b4a; border-bottom-width: 4px; }
+.keys span { margin-left: 10px; }
+
+/* 04 */
+.tiles { position: absolute; left: 64px; right: 64px; top: 306px; bottom: 64px; display: flex; gap: 34px; }
+.tile { flex: 1; background: var(--panel); border: 2px solid var(--edge); border-radius: 30px; padding: 44px 38px; }
+.tile svg { width: 66px; height: 66px; margin-bottom: 30px; }
+.tile b { display: block; font-weight: 700; font-size: 33px; margin-bottom: 22px; }
+.tile span { font-size: 27px; line-height: 1.5; color: var(--sub); }
+.top { position: absolute; left: 64px; right: 64px; top: 68px; }
+.top h1 { margin: 22px 0 26px; }
+.top p.lead { font-size: 31px; }
+
+/* баннер, «ещё», кнопка */
+.banner h1 { position: absolute; left: 92px; top: 150px; font-size: 150px; letter-spacing: -2px; margin: 0; line-height: 1; }
+.banner h1 em { font-style: normal; color: var(--red); }
+.banner .for { position: absolute; left: 98px; top: 316px; font-size: 40px; font-weight: 500; color: var(--faint); letter-spacing: 1px; }
+.logo { position: absolute; }
+.more { background: #241219; text-align: center; }
+.more .rings { position: absolute; inset: 0; opacity: .5; }
+.more h1 { position: relative; font-size: 84px; margin: 78px 0 26px; }
+.more p { position: relative; font-size: 33px; font-weight: 500; color: #e3dfe6; }
+.dl { position: absolute; inset: 0; border-radius: 26px; background: #c8323a; display: flex; align-items: center; justify-content: center; gap: 30px; font-weight: 700; font-size: 37px; white-space: nowrap; }
+.dl svg { width: 40px; height: 40px; }
+.social { border-radius: 0; }
+.social h1 { position: absolute; left: 76px; top: 206px; font-size: 96px; margin: 0; line-height: 1; }
+.social h1 em { font-style: normal; color: var(--red); }
+.social p { position: absolute; left: 80px; top: 336px; width: 600px; font-size: 34px; line-height: 1.4; color: var(--sub); }
+</style></head><body><div id="root"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const ru = q.get('lang') === 'ru';
+const T = (r, e) => (ru ? r : e);
+const logo = (size, style) => `<svg class="logo" style="${style};width:${size}px;height:${size}px" viewBox="0 0 1024 1024">
+  <path d="M372 270 A286 286 0 1 0 652 270" fill="none" stroke="#e6e8ee" stroke-width="64"/>
+  <circle cx="512" cy="512" r="120" fill="#eb4048"/></svg>`;
+const split = (n, h, p, pic) => `<div class="card split"><div class="txt"><div class="num">${n}</div><h1>${h}</h1><p class="lead">${p}</p></div><div class="pic">${pic}</div></div>`;
+const stars = [[8,18,3],[21,62,2],[33,28,2],[52,14,3],[64,70,2],[78,34,4],[88,58,2],[14,80,2],[46,84,3],[93,16,2],[70,10,2],[27,44,2]]
+  .map(([x, y, s]) => `<i class="star" style="left:${x}%;top:${y}%;width:${s}px;height:${s}px;opacity:${0.35 + s / 8}"></i>`).join('');
+const track = (extra) => `<div class="track">
+  <div class="seg" style="left:0;width:31%"></div><div class="seg b" style="left:32%;width:17%"></div><div class="seg" style="left:50%;width:50%"></div>
+  <i class="mark" style="left:22%"></i><i class="mark" style="left:63%"></i><i class="mark" style="left:84%"></i>${extra}</div>`;
+const ticks = `<div class="ticks"><span>19:10</span><span>19:25</span><span>19:40</span><span>19:55</span><span>20:10</span></div>`;
+
+const cards = {
+  banner: () => `<div class="card banner"><h1>Quick<em>Replay</em></h1><div class="for">for OBS</div>
+    ${logo(760, 'right:-40px;top:-140px')}</div>`,
+
+  auto: () => split('01', T('Запись идёт сама', 'Recording starts itself'),
+    T('Выбери игру один раз. Запись начнётся вместе с ней и остановится, когда выйдешь.', 'Pick a game once. Recording starts with it and stops when you quit.'),
+    `<div class="bar"><i class="dot"></i>${T('Запись: EVE Online', 'Recording: EVE Online')}<span class="grow"></span><span class="btn">${T('Клипы', 'Clips')}</span><span class="btn">${T('Настройки', 'Settings')}</span></div>
+     <div class="games">
+      <div class="game on"><i style="background:linear-gradient(135deg,#3d5a9e,#1b2540)"></i>EVE Online<span class="grow"></span><span class="live">● ${T('идёт', 'live')}</span><span class="tgl on"></span></div>
+      <div class="game"><i style="background:linear-gradient(135deg,#b98a4e,#4a3520)"></i>Deadlock<span class="grow"></span><span class="tgl on"></span></div>
+      <div class="game"><i style="background:linear-gradient(135deg,#c9504a,#5a2320)"></i>Apex Legends<span class="grow"></span><span class="tgl on"></span></div>
+      <div class="game"><i style="background:linear-gradient(135deg,#5aa86a,#23452b)"></i>Google Chrome<span class="grow"></span><small>${T('созвоны', 'calls')}</small><span class="tgl"></span></div>
+      <div class="game" style="color:var(--faint)"><i style="border:2px dashed #3c4254"></i>${T('Добавить из запущенных…', 'Add a running program…')}</div>
+     </div>`),
+
+  rewind: () => split('02', T('Отмотай назад', 'Scroll back'),
+    T('Открой окно и посмотри, что было минуту или час назад. Включать что-то заранее не нужно.', 'Open the window and see what happened a minute or an hour ago. No need to plan ahead.'),
+    `<div class="frame">${stars}<i class="ship"></i><div class="ago">${T('12 минут назад', '12 minutes ago')}</div></div>
+     <div class="tl">${ticks}${track('<i class="head" style="left:71%"></i>')}</div>`),
+
+  clip: () => split('03', T('Клип за два движения', 'A clip in two moves'),
+    T('Выдели кусок на таймлайне и сохрани. Или одной клавишей, не выходя из игры.', 'Select a part of the timeline and save it. Or use one key without leaving the game.'),
+    `<div class="clipbar">${T('Выделено', 'Selected')} <b style="color:#fff;font-weight:500">0:24</b><span class="grow"></span><span class="btn">${T('Кадр', 'Frame')}</span><span class="btn blue">${T('Сохранить клип', 'Save clip')}</span></div>
+     <div class="keys">
+       <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>S</kbd><span>${T('клип на последние 30 секунд', 'clip of the last 30 seconds')}</span></div>
+       <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd><span>${T('показать повтор', 'show the replay')}</span></div>
+       <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd><span>${T('поставить метку', 'drop a mark')}</span></div>
+     </div>
+     <div class="tl">${ticks}${track('<i class="sel" style="left:58%;width:14%"></i>')}</div>`),
+
+  fair: () => `<div class="card"><div class="top"><div class="num">04</div><h1>${T('Без сюрпризов', 'No surprises')}</h1>
+     <p class="lead">${T('Записью занимается OBS Studio. Quick Replay только управляет им и показывает записанное.', 'OBS Studio does the recording. Quick Replay only drives it and shows what was recorded.')}</p></div>
+     <div class="tiles">
+      <div class="tile"><svg viewBox="0 0 48 48" fill="none" stroke="#8b92a4" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="14" width="38" height="22" rx="10"/><path d="M15 21v8M11 25h8" stroke="#eb4048"/><circle cx="32" cy="22" r="1.6" fill="#8b92a4"/><circle cx="36" cy="28" r="1.6" fill="#8b92a4"/></svg>
+        <b>${T('Любая игра', 'Any game')}</b><span>${T('Не привязано к Steam. Подходит любая программа с окном.', 'Not tied to Steam. Any program with a window works.')}</span></div>
+      <div class="tile"><svg viewBox="0 0 48 48" fill="none" stroke="#8b92a4" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 7v22M15 21l9 9 9-9" stroke="#eb4048"/><path d="M8 34v5h32v-5"/></svg>
+        <b>${T('OBS ставится сам', 'OBS installs itself')}</b><span>${T('Если OBS и ffmpeg нет, программа скачает и настроит их сама.', 'If OBS and ffmpeg are missing, the app downloads and sets them up.')}</span></div>
+      <div class="tile"><svg viewBox="0 0 48 48" fill="none" stroke="#8b92a4" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="9" width="34" height="30" rx="5"/><path d="M7 29h34"/><circle cx="33" cy="34" r="1.8" fill="#eb4048" stroke="#eb4048"/></svg>
+        <b>${T('Всё на твоём диске', 'Stays on your disk')}</b><span>${T('Записи никуда не отправляются и не занимают больше места, чем ты разрешил.', 'Recordings are not sent anywhere and never take more space than you allow.')}</span></div>
+     </div></div>`,
+
+  more: () => `<div class="card more"><svg class="rings" viewBox="0 0 1680 336" fill="none" stroke="#5a1f2a" stroke-width="3">
+      ${[60, 120, 180, 240, 300, 360, 420].map((r) => `<circle cx="250" cy="300" r="${r}"/><circle cx="1470" cy="20" r="${r}"/>`).join('')}</svg>
+     <h1>${T('И это не всё', "And that's not all")}</h1>
+     <p>${T('Метки, несколько мониторов, микрофон, запись экрана по кнопке и не только.', 'Marks, several monitors, microphone, screen recording by button and more.')}</p></div>`,
+
+  download: () => `<div class="dl"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6.5 10.5 12 16l5.5-5.5M4 20.5h16"/></svg>${T('Скачать для Windows', 'Download for Windows')}</div>`,
+
+  social: () => `<div class="card social"><h1>Quick<em>Replay</em></h1><p>${T('Повторы и клипы для любой игры поверх OBS', 'Replays and clips for any game, on top of OBS')}</p>
+    ${logo(680, 'right:-150px;top:-20px')}</div>`,
+};
+document.getElementById('root').innerHTML = cards[q.get('card')]();
+</script></body></html>
