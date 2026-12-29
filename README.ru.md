@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="docs/img/banner.png" alt="Quick Replay for OBS" width="840">
+  <img src="docs/img/banner.ru.png" width="840" alt="Quick Replay for OBS. Повторы и клипы для любой игры. Как запись в Steam, но без Steam.">
 </p>
-
-<h3 align="center">Повторы и клипы для любой игры. Как запись в Steam, но без Steam</h3>
 
 <p align="center">
   <a href="https://github.com/dmitrymuffin/quick-replay/releases/latest"><img src="docs/img/download.ru.png" alt="Скачать для Windows" height="52"></a>
@@ -13,23 +11,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/auto.ru.png" width="840" alt="01. Запись идёт сама. Выбери игру один раз, запись начнётся вместе с ней и остановится, когда выйдешь.">
-</p>
-
-<p align="center">
-  <img src="docs/img/rewind.ru.png" width="840" alt="02. Отмотай назад. Открой окно и посмотри, что было минуту или час назад.">
-</p>
-
-<p align="center">
-  <img src="docs/img/clip.ru.png" width="840" alt="03. Клип за два движения. Выдели кусок на таймлайне и сохрани, или одной клавишей, не выходя из игры.">
-</p>
-
-<p align="center">
-  <img src="docs/img/fair.ru.png" width="840" alt="04. Без сюрпризов. Записью занимается OBS Studio. Любая игра, OBS ставится сам, записи остаются на твоём диске.">
-</p>
-
-<p align="center">
-  <img src="docs/img/more.ru.png" width="840" alt="И это не всё. Метки, несколько мониторов, микрофон, запись экрана по кнопке и не только.">
+  <img src="docs/img/row1.ru.png" width="840" alt="Отмотай назад: открой окно и посмотри, что было минуту или час назад. Запись идёт сама: началась игра — началась запись. Ctrl+Shift+S: клип на 30 секунд одной клавишей.">
+  <img src="docs/img/row2.ru.png" width="840" alt="Любая игра: не привязано к Steam. OBS ставится сам. Вырежи нужное: Shift и протянуть по таймлайну.">
+  <img src="docs/img/row3.ru.png" width="840" alt="Всё на твоём диске: записи никуда не отправляются. И ещё: метки, несколько мониторов, микрофон, запись экрана, кадр в буфер.">
 </p>
 
 <p align="center">

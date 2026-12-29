@@ -4,4 +4,4 @@
 node tools/readme-art/render.cjs docs/img
 ```
 
-Шрифт Rubik, лицензия в `FONT-LICENSE.txt`. `social.png` — картинка для ссылок, ставится в настройках репозитория (Social preview).
+Шрифты Unbounded, Onest и JetBrains Mono, все под SIL Open Font License 1.1. `social.png` — картинка для ссылок, ставится в настройках репозитория (Social preview).

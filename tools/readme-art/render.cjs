@@ -8,8 +8,7 @@ const out = path.resolve(process.argv[2]);
 fs.mkdirSync(out, { recursive: true });
 const page = 'file:///' + path.join(__dirname, 'cards.html').replace(/\\/g, '/');
 const list = [
-  ['banner', 1672, 480, false], ['auto', 1672, 660, true], ['rewind', 1672, 660, true], ['clip', 1672, 660, true],
-  ['fair', 1672, 741, true], ['more', 1680, 336, true], ['download', 581, 104, true], ['social', 1280, 640, false],
+  ['banner', 1672, 560, true], ['row1', 1672, 724, true], ['row2', 1672, 424, true], ['row3', 1672, 360, true], ['download', 660, 104, true], ['social', 1280, 640, false],
 ];
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'qr-art-'));
 for (const [card, w, h, both] of list) {

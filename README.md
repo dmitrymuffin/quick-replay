@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="docs/img/banner.png" alt="Quick Replay for OBS" width="840">
+  <img src="docs/img/banner.png" width="840" alt="Quick Replay for OBS. Replays and clips for any game. Like Steam recording, but without Steam.">
 </p>
-
-<h3 align="center">Replays and clips for any game. Like Steam recording, but without Steam</h3>
 
 <p align="center">
   <a href="https://github.com/dmitrymuffin/quick-replay/releases/latest"><img src="docs/img/download.png" alt="Download for Windows" height="52"></a>
@@ -13,23 +11,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/auto.png" width="840" alt="01. Recording starts itself. Pick a game once: recording starts with it and stops when you quit.">
-</p>
-
-<p align="center">
-  <img src="docs/img/rewind.png" width="840" alt="02. Scroll back. Open the window and see what happened a minute or an hour ago.">
-</p>
-
-<p align="center">
-  <img src="docs/img/clip.png" width="840" alt="03. A clip in two moves. Select a part of the timeline and save it, or use one key without leaving the game.">
-</p>
-
-<p align="center">
-  <img src="docs/img/fair.png" width="840" alt="04. No surprises. OBS Studio does the recording. Any game, OBS installs itself, recordings stay on your disk.">
-</p>
-
-<p align="center">
-  <img src="docs/img/more.png" width="840" alt="And that is not all. Marks, several monitors, microphone, screen recording by button and more.">
+  <img src="docs/img/row1.png" width="840" alt="Scroll back: open the window and see what happened a minute or an hour ago. Records by itself: the game starts, recording starts. Ctrl+Shift+S: a 30-second clip with one key.">
+  <img src="docs/img/row2.png" width="840" alt="Any game: not tied to Steam. OBS installs itself. Cut what you need: hold Shift and drag on the timeline.">
+  <img src="docs/img/row3.png" width="840" alt="Stays on your disk: recordings are not sent anywhere. Also: marks, several monitors, microphone, screen recording, frame to clipboard.">
 </p>
 
 <p align="center">
